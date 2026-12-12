@@ -1,0 +1,10 @@
+# SHA-256 of every third-party file (vendor/ and model/), checked by tools/check_release.py.
+# A change to any of these files fails the release check until this list is updated on purpose.
+# Where they came from, and their versions: THIRD_PARTY_NOTICES.md.
+2ba509dbfc875e0483e5e3f6935cd9be9f986dd1219796c649422fd337dde4ca  model/yamnet/group1-shard1of4.bin
+b789c08119ef33a534475b964c25447586e18328039c06322d4b5337887d1fca  model/yamnet/group1-shard2of4.bin
+464a4a19cfb207c81bbd6ba079d2f36402902c07faa8b6d305f438dc0ab74212  model/yamnet/group1-shard3of4.bin
+311fcb65f9985e825a9f162b7ef82bdc81a745bff11f90bd7b1eaabbd1f55e6b  model/yamnet/group1-shard4of4.bin
+552a4e59884a7fad25dbdbc1bbe75af2a416bca44de12523081d4b55606d59d3  model/yamnet/model.json
+cdf24d193e196d9e95912a2667051ae203e92a2ba09449218ccb40ef787c6df2  model/yamnet/yamnet_class_map.csv
+300dfae273d20b4046f46a06d735688f03675a807561e9bcb5f664eb2f3d2831  vendor/tf.min.js

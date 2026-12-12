@@ -5,7 +5,7 @@
 import { Resampler, dbfs, encodeWav, SampleRing, RollingPercentile, modelBoostDb, applyGain, normalizeGainDb, peak, wavPeaks } from '../js/dsp.js';
 import { NightAggregator, ClipKeeper, TL, DEFAULTS, rescore, NOT_ANALYSED, soundTrace, FRAME_MS } from '../js/night.js';
 import { diagnose } from '../js/diagnose.js';
-import { parseCsv, parseImport, upgradeNight, mergeImported, nightsToCsv, readBackup, makeBackup, sanitizeSettings, sanitizeNight, sanitizeFrames, toB64, backupAge } from '../js/io.js';
+import { parseCsv, parseImport, upgradeNight, mergeImported, nightsToCsv, readBackup, makeBackup, sanitizeSettings, sanitizeNight, sanitizeFrames, toB64, backupAge, mergeRestored, mergeRestoredSettings } from '../js/io.js';
 import { rolling, byWeekday, tagComparison, nightOf, headline } from '../js/stats.js';
 import { Detector, HOP, PATCH, windowFor, FRAME_SEC } from '../js/detector.js';
 import {
@@ -237,22 +237,24 @@ async function unit() {
     ok(s.mildBelow === D.mildBelow && s.epicFrom === D.epicFrom, 'bands must be in order');
     ok(sanitizeSettings({ threshold: 0.6, clipDays: 7, tagSet: [' x ', 3, 'x'] }, D).threshold === 0.6, 'good values kept');
     ok(sanitizeSettings({ tagSet: [' x ', 3, 'x'] }, D).tagSet.join() === 'x', 'tags trimmed, de-duplicated, strings only');
-    ok(sanitizeNight({ id: 'n', start: 1e300 }) === null && sanitizeNight({ id: 5, start: 1 }) === null, 'impossible dates and ids rejected');
-    const n = sanitizeNight({ id: 'n', start: 1000, end: 500, tags: 5, rating: 9, notes: 7, snorePct: '3', timeline: [[1, 'x'], 'bad'], gaps: [{ start: 1, end: 2, reason: 3 }], extra: 'y' });
-    ok(n.end === 1000 && n.tags.length === 0 && n.rating === null && n.notes === '' && n.snorePct === null && !('extra' in n), 'fields rebuilt');
+    const B = new Date(2026, 0, 10, 22).getTime(); // nights must start between 2000 and now
+    ok(sanitizeNight({ id: 'n', start: 1e300 }) === null && sanitizeNight({ id: 5, start: B }) === null, 'impossible dates and ids rejected');
+    const n = sanitizeNight({ id: 'n', start: B, end: B - 500, tags: 5, rating: 9, notes: 7, snorePct: '3', timeline: [[1, 'x'], 'bad'], gaps: [{ start: 1, end: 2, reason: 3 }], extra: 'y' });
+    ok(n.end === B && n.tags.length === 0 && n.rating === null && n.notes === '' && n.snorePct === null && !('extra' in n), 'fields rebuilt');
     ok(n.timeline.length === 1 && n.timeline[0][1] === 0 && n.gaps[0].reason === 'gap', 'timeline and gaps cleaned');
   });
 
   await test('imported nights saved by older versions are converted, in storage and in backups', () => {
-    const old = { id: 'xx-20250714-2241', source: 'oldname', start: 1000, end: 5000, snorePct: 3.1, breathFlow: 'Stable', breathFlowPct: 90, oldScore: 7, tags: ['A'], rating: 4, notes: 'mine' };
+    const B = new Date(2025, 6, 14, 22, 41).getTime();
+    const old = { id: 'xx-20250714-2241', source: 'oldname', start: B, end: B + 4000, snorePct: 3.1, breathFlow: 'Stable', breathFlowPct: 90, oldScore: 7, tags: ['A'], rating: 4, notes: 'mine' };
     const u = upgradeNight(old);
     ok(u.id === 'im-20250714-2241' && u.source === 'imported', u.id + ' ' + u.source);
     ok(u.snorePct === 3.1 && u.breathLabel === 'Stable' && u.breathPct === 90 && !('oldScore' in u) && !('breathFlow' in u), 'fields carried over');
     ok(u.tags[0] === 'A' && u.rating === 4 && u.notes === 'mine', 'the user\'s tags, rating and notes kept');
     ok(upgradeNight(u) === null && upgradeNight({ id: 'n-20250714-2300', source: 'bedside', start: 1 }) === null && upgradeNight({ id: 'x', start: 1 }) === null, 'current nights left alone');
-    const back = readBackup(makeBackup([old, { id: 'n-20250715-2300', source: 'bedside', start: 2000 }], null)).nights;
+    const back = readBackup(makeBackup([old, { id: 'n-20250715-2300', source: 'bedside', start: B + 86400000 }], null)).nights;
     ok(back[0].id === 'im-20250714-2241' && back[0].source === 'imported' && back[1].id === 'n-20250715-2300' && back[1].source === 'bedside', 'a backup converts the same way');
-    ok(sanitizeNight({ id: 'im-1', source: 'imported', start: 1 }).id === 'im-1' && sanitizeNight({ id: 'ab-1', source: 'x', start: 1 }).id === 'ab-1', 'other ids untouched');
+    ok(sanitizeNight({ id: 'im-1', source: 'imported', start: B }).id === 'im-1' && sanitizeNight({ id: 'ab-1', source: 'x', start: B }).id === 'ab-1', 'other ids untouched');
   });
 
   // a made-up night through the recorder's own path: quiet room, snoring at mixed confidence, a break, a quiet-skipped stretch, a time jump
@@ -350,7 +352,7 @@ async function unit() {
     ok(wavPeaks(new TextEncoder().encode('RIFF\0\0\0\0WAVEjunk'.padEnd(60, ' ')).buffer) === null, 'no data chunk: null');
   });
   await test('backup carries frame logs and rejects broken ones', () => {
-    const a = new NightAggregator({ id: 'n1', start: 1000, keepLog: true });
+    const a = new NightAggregator({ id: 'n1', start: new Date(2026, 0, 10, 22).getTime(), keepLog: true }); // a backup keeps only nights from 2000 on
     const rec = a.finish(feedNight(a));
     const log = a.log.snapshot('n1');
     const b = readBackup(makeBackup([rec], {}, [log, { ...log, id: 'nobody' }]));
@@ -382,7 +384,7 @@ async function unit() {
     ok(diagnose({ ...normal, source: 'imported' }).length === 0 && diagnose(null).length === 0, 'imported nights and nothing: no check');
   });
   await test('backup round trip and validation', () => {
-    const txt = makeBackup([{ id: 'n1', start: 1, snorePct: 2 }, { id: 5, start: 2 }], { threshold: 0.4 });
+    const txt = makeBackup([{ id: 'n1', start: new Date(2026, 0, 10, 22).getTime(), snorePct: 2 }, { id: 5, start: new Date(2026, 0, 11, 22).getTime() }], { threshold: 0.4 });
     const b = readBackup(txt);
     ok(b.nights.length === 1 && b.skipped === 1 && b.settings.threshold === 0.4);
     let threw = 0;
@@ -456,7 +458,7 @@ async function unit() {
     ok(bad.kind === undefined && bad.manual === undefined && bad.bedEnd === undefined, 'bad kind, manual and an end before the start dropped');
     const huge = sanitizeNight({ id: 'n-3', source: 'bedside', start: T(2026, 12, 9, 22), end: T(2026, 12, 10, 6), bedEnd: T(2026, 12, 13, 6) });
     ok(huge.bedEnd === undefined, 'over 48 hours dropped');
-    ok(sanitizeNight({ id: 'im-20261209-2200', source: 'imported', manual: true, start: 1000, end: 2000 }).manual === undefined, 'an imported night is never a hand entry');
+    ok(sanitizeNight({ id: 'im-20261209-2200', source: 'imported', manual: true, start: T(2026, 12, 9, 22), end: T(2026, 12, 9, 23) }).manual === undefined, 'an imported night is never a hand entry');
     const merged = mergeImported({ id: 'im-1', kind: 'nap', bedEnd: 5000, tags: [], notes: '' }, { id: 'im-1', source: 'imported', start: 1000, end: 9000, tags: [] });
     ok(merged.kind === 'nap' && merged.bedEnd === 5000, 're-import keeps the nap mark and fixed times');
   });
@@ -551,6 +553,43 @@ async function unit() {
     ok(nudgeBlocked(vv(240, 800), { tagName: 'TEXTAREA' }) && nudgeBlocked(vv(240, 800), { tagName: 'INPUT' }), 'a text field has the keyboard');
     ok(nudgeBlocked(vv(240, 800), { tagName: 'DIV', isContentEditable: true }), 'editable');
     ok(nudgeBlocked(vv(120, 400, 2), null), 'pinch-zoomed on purpose');
+  });
+
+  await test('hardening 12/12: dates outside 2000 to now, odd numbers and big files are refused', () => {
+    const B = new Date(2026, 0, 10, 22).getTime();
+    const y999 = new Date(999, 0, 1, 22).getTime();
+    ok(sanitizeNight({ id: 'a', start: y999, end: y999 + 8 * 3600000 }) === null, 'year 999');
+    ok(sanitizeNight({ id: 'a', start: 1e15 }) === null && sanitizeNight({ id: 'a', start: Date.now() + 5 * 86400000 }) === null, 'far future');
+    ok(sanitizeNight({ id: 'a', start: B, end: B + 10 * 365 * 86400000 }).end === B, 'a 10-year night becomes zero length');
+    ok(sanitizeNight({ id: 'a', start: B, end: B + 8 * 3600000, bedStart: B + 400 * 86400000, bedEnd: B + 400 * 86400000 + 3600000 }).bedStart === undefined, 'corrected times far from the night dropped');
+    const r = sanitizeNight({ id: 'a', start: B, end: B + 3600000, snorePct: 1e308, monitoredSec: -5, index: 12, settings: { minRun: 1e9, threshold: 0.5 } });
+    ok(r.snorePct === null && r.monitoredSec === null && r.index === 12, 'numbers out of range become unknown');
+    ok(r.settings.minRun === undefined && r.settings.threshold === 0.5, 'night settings in range only');
+    const head = 'Data Export\nPhone\nStart Date,Start Time,End Time,Time monitoring,Time Snoring,Snoring Percentage\n';
+    const im = parseImport(head + '01-Jan-0999,22:00,06:00,08:00,00:10,2\n31-Feb-2026,22:00,06:00,08:00,00:10,2\n10-Jan-2026,22:00,06:00,08:00,00:10,0x1F\n10-Jan-2026,23:00,06:00,99:00,00:10,2\n');
+    ok(im.nights.length === 1 && im.skipped === 3 && im.nights[0].snorePct === null, `bad year, impossible day and over 24 h skipped; hex is not a number (${im.nights.length} kept, ${im.skipped} skipped)`);
+    let big = head;
+    for (let i = 0; i < 10001; i++) big += '10-Jan-2026,22:00,06:00,08:00,00:10,2\n';
+    let threw = false;
+    try { parseImport(big); } catch (e) { threw = /10,000/.test(e.message); }
+    ok(threw, 'over 10,000 rows refused');
+    ok(sleepDays([{ id: 'x', source: 'bedside', start: y999, end: y999 + 8 * 3600000 }]).length === 1, 'a stored night with an odd year no longer throws');
+    ok(checkTimes(new Date(1999, 0, 1, 22).getTime(), new Date(1999, 0, 2, 6).getTime(), 'night') === 'Check the year.', 'hand entry: year before 2000');
+    let newer = false;
+    try { readBackup(JSON.stringify({ kind: 'bedside-backup', version: 2, nights: [] })); } catch (e) { newer = /newer/.test(e.message); }
+    ok(newer, 'a backup from a newer version is refused');
+    ok(!/\n/.test(makeBackup([], null)), 'backups are written without indents');
+  });
+
+  await test('hardening 12/12: a restore keeps what the backup lacks, and never shortens how long clips are kept', () => {
+    const have = { id: 'n', notes: 'mine', tags: ['A'], rating: 4 };
+    const m = mergeRestored(have, { id: 'n', notes: '', tags: [], rating: null, start: 5 });
+    ok(m.notes === 'mine' && m.tags[0] === 'A' && m.rating === 4 && m.start === 5, 'the phone keeps its notes, tags and rating');
+    const m2 = mergeRestored(have, { id: 'n', notes: 'backup', tags: ['B'], rating: 2 });
+    ok(m2.notes === 'backup' && m2.tags[0] === 'B' && m2.rating === 2, 'the backup wins where it has them');
+    ok(mergeRestored(undefined, { id: 'z' }).id === 'z', 'a new night as it is');
+    ok(mergeRestoredSettings({ clipDays: 365 }, { clipDays: 30, threshold: 0.4 }).clipDays === 365, 'a backup never shortens clip keeping');
+    ok(mergeRestoredSettings({ clipDays: 30 }, { clipDays: 90 }).clipDays === 90, 'but can lengthen it');
   });
 
   await test('night screen: a problem is named, worst first, in plain words with what to do', () => {
@@ -710,7 +749,7 @@ async function unit() {
     ok(html.indexOf('Content-Security-Policy') < Math.min(...['<script', '<link'].map((s) => (html.indexOf(s) < 0 ? Infinity : html.indexOf(s)))), 'CSP comes before any script or stylesheet');
   });
   await test('no source file references an outside address', async () => {
-    const files = ['../index.html', '../sw.js', '../manifest.webmanifest', ...['app', 'detector', 'recorder', 'capture-worklet', 'night', 'dsp', 'db', 'io', 'stats', 'charts', 'pre-tf', 'sleep', 'bands', 'diagnose'].map((f) => `../js/${f}.js`)];
+    const files = ['../index.html', '../sw.js', '../manifest.webmanifest', ...['app', 'detector', 'recorder', 'capture-worklet', 'night', 'dsp', 'db', 'io', 'stats', 'charts', 'pre-tf', 'sleep', 'bands', 'diagnose', 'viewport', 'dark'].map((f) => `../js/${f}.js`)];
     for (const f of files) {
       const t = await (await fetch(f)).text();
       const hits = (t.match(/https?:\/\/[^\s'"`)]+/g) || []).filter((u) => u !== 'http://www.w3.org/2000/svg');
@@ -721,7 +760,7 @@ async function unit() {
     const sw = await (await fetch('../sw.js')).text();
     const list = JSON.parse('[' + sw.match(/const FILES = \[([\s\S]*?)\];/)[1].replace(/'/g, '"').replace(/,\s*$/, '') + ']');
     for (const f of list) { const r = await fetch('../' + (f === './' ? '' : f), { method: 'HEAD' }); ok(r.ok, 'missing ' + f); }
-    for (const js of ['app', 'diagnose', 'detector', 'recorder', 'capture-worklet', 'night', 'dsp', 'db', 'io', 'stats', 'charts', 'pre-tf', 'sleep', 'bands']) ok(list.includes(`js/${js}.js`), 'not cached: ' + js);
+    for (const js of ['app', 'diagnose', 'detector', 'recorder', 'capture-worklet', 'night', 'dsp', 'db', 'io', 'stats', 'charts', 'pre-tf', 'sleep', 'bands', 'viewport', 'dark']) ok(list.includes(`js/${js}.js`), 'not cached: ' + js);
   });
 }
 

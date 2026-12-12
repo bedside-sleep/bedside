@@ -28,7 +28,7 @@ export const timesEdited = (n) => Number.isFinite(n.bedStart) || Number.isFinite
 
 const p2 = (v) => String(v).padStart(2, '0');
 /** A local date as 'YYYY-MM-DD'. */
-export const dateKey = (d) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+export const dateKey = (d) => `${String(d.getFullYear()).padStart(4, '0')}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
 /** 'YYYY-MM-DD' → local midnight (a Date), or null. */
 export function parseKey(key) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key || '');
@@ -72,7 +72,7 @@ export function sleepDays(records) {
     if (!(t.end > t.start)) continue;
     const key = dayKeyOf(n);
     let d = map.get(key);
-    if (!d) map.set(key, (d = { key, date: parseKey(key).getTime(), records: [] }));
+    if (!d) map.set(key, (d = { key, date: dayOf(n).getTime(), records: [] })); // not parseKey(key): an odd year must not throw
     d.records.push(n);
   }
   for (const d of map.values()) {
@@ -224,6 +224,7 @@ export function manualRecord({ kind, start, end, id }) {
 export function checkTimes(start, end, kind, now = Date.now()) {
   if (!Number.isFinite(start) || !Number.isFinite(end)) return 'Enter both times.';
   if (end <= start) return 'The end must be after the start.';
+  if (new Date(start).getFullYear() < 2000) return 'Check the year.';
   if (end > now + 5 * 60000) return 'The end is in the future.';
   const h = (end - start) / 3600000;
   if (kind === 'nap' && h > 6) return 'A nap over 6 hours: save it as a night instead.';

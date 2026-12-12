@@ -61,6 +61,8 @@ export class Recorder extends EventTarget {
 
     this.startWall = Date.now();
     this.id = nightIdFor(this.startWall);
+    // stopped and started again within the same minute (or the hour the clocks go back): don't overwrite the night just saved
+    for (let i = 2; i < 100 && await db.getNight(this.id).catch(() => null); i++) this.id = nightIdFor(this.startWall) + '-' + i;
     this.resampler = new Resampler(this.ctx.sampleRate);
     this.ring = new SampleRing(60 * RATE);
     this.anchors = []; // [absSampleEnd, wallMs] per written chunk

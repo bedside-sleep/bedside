@@ -28,6 +28,7 @@ function parseDate(s) { // "15-Jul-2024"
   if (!m) return null;
   const mon = MONTHS[m[2].toLowerCase()];
   if (mon === undefined) return null;
+  if (new Date(+m[3], mon, +m[1]).getMonth() !== mon) return null; // 31-Feb and the like
   return { y: +m[3], mo: mon, d: +m[1] };
 }
 function parseHm(s) { // "22:41" or "06:35" -> minutes
@@ -37,7 +38,7 @@ function parseHm(s) { // "22:41" or "06:35" -> minutes
 function num(s) {
   if (s === undefined || s === null) return null;
   const t = String(s).trim().replace('%', '');
-  if (t === '') return null;
+  if (!/^[-+]?(\d+\.?\d*|\.\d+)$/.test(t)) return null; // plain decimals only: not '0x1F', not '1e300'
   const v = Number(t);
   return Number.isFinite(v) ? v : null;
 }
@@ -46,6 +47,15 @@ function tagList(s) {
   if (!t || /^none$/i.test(t)) return [];
   return t.split(/[;,|]/).map((x) => x.trim()).filter((x) => x && !/^none$/i.test(x));
 }
+
+/**
+ * The earliest and latest start a night may have: from 2000 to two days from now. Anything outside is a typo or a
+ * crafted file, and a year outside 1000-9999 would break every page that groups nights by day.
+ */
+export const MIN_MS = new Date(2000, 0, 1).getTime();
+export const okStart = (v, now = Date.now()) => typeof v === 'number' && Number.isFinite(v) && v >= MIN_MS && v <= now + 2 * 86400000;
+const MAX_SPAN = 48 * 3600000; // the longest a night or nap can be
+export const MAX_IMPORT_ROWS = 10000; // 27 years of nights: a bigger file is not a real export
 
 /**
  * Parse another snore app's "Export Data" CSV (a few header lines, then a table starting at "Start Date").
@@ -70,13 +80,15 @@ export function parseImport(text) {
   const nights = [];
   let skipped = 0;
   const p2 = (n) => String(n).padStart(2, '0');
-  for (const r of rows.slice(hi + 1)) {
-    if (!r[C.date] || !r[C.date].trim()) continue;
+  const data = rows.slice(hi + 1).filter((r) => r[C.date] && r[C.date].trim());
+  if (data.length > MAX_IMPORT_ROWS) throw new Error(`This file has ${data.length.toLocaleString()} rows; bedside imports up to ${MAX_IMPORT_ROWS.toLocaleString()}.`);
+  for (const r of data) {
     const d = parseDate(r[C.date]);
     const st = parseHm(r[C.start]);
     const monMin = parseHm(r[C.mon]);
-    if (!d || st === null || monMin === null) { skipped++; continue; }
+    if (!d || st === null || st >= 24 * 60 || monMin === null || monMin > 24 * 60) { skipped++; continue; }
     const start = new Date(d.y, d.mo, d.d, Math.floor(st / 60), st % 60).getTime();
+    if (!okStart(start)) { skipped++; continue; }
     let end = null;
     const en = parseHm(r[C.end]);
     if (en !== null) {
@@ -87,7 +99,7 @@ export function parseImport(text) {
     }
     const snoreMin = parseHm(r[C.snore]);
     const g = (k) => (C[k] >= 0 ? r[C[k]] : undefined);
-    nights.push({
+    nights.push(clampNums({
       id: `im-${d.y}${p2(d.mo + 1)}${p2(d.d)}-${p2(Math.floor(st / 60))}${p2(st % 60)}`,
       source: 'imported',
       start,
@@ -105,7 +117,7 @@ export function parseImport(text) {
       tags: cleanTags([...tagList(g('rem')), ...tagList(g('fac'))], 50),
       notes: (g('notes') || '').trim().slice(0, 2000),
       rating: null,
-    });
+    }));
   }
   return { nights, skipped, device };
 }
@@ -165,11 +177,12 @@ export function nightsToCsv(nights) {
 }
 
 export const BACKUP_KIND = 'bedside-backup';
+const BACKUP_VERSION = 1;
 
 /** frames: the per-moment logs (see FrameLog), so restored nights can still be re-scored. */
 export function makeBackup(nights, settings, frames = []) {
   const fr = frames.map((f) => ({ id: f.id, v: 1, n: f.n, sc: toB64(f.sc), db: toB64(f.db), marks: f.marks }));
-  return JSON.stringify({ kind: BACKUP_KIND, version: 1, exportedAt: new Date().toISOString(), settings, nights, frames: fr }, null, 1);
+  return JSON.stringify({ kind: BACKUP_KIND, version: BACKUP_VERSION, exportedAt: new Date().toISOString(), settings, nights, frames: fr }); // no indent: a fifth smaller
 }
 
 export function toB64(u8) {
@@ -220,11 +233,24 @@ export function sanitizeSettings(raw, defaults) {
 }
 
 const MAX_MS = 8.64e15; // the largest date JavaScript can hold
-const NUM_FIELDS = ['monitoredSec', 'snoreSec', 'snorePct', 'mildSec', 'loudSec', 'epicSec', 'index', 'coughEvents', 'sneezes', 'speechSec', 'gapSec',
-  'noiseFloorDb', 'appScore', 'mildFrac', 'loudFrac', 'epicFrac', 'breathPct', 'bdi', 'breathRate', 'version', 'modelBoostDb',
-  'analysedSec', 'soundSec'];
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const okTime = (v) => finite(v) && Math.abs(v) <= MAX_MS;
+const SEC = [0, 2e5]; // up to 55 hours
+/** Allowed range for each number on a night: wide enough for any real value, so only typos and crafted files fall outside. */
+const NUM_RANGES = {
+  monitoredSec: SEC, snoreSec: SEC, mildSec: SEC, loudSec: SEC, epicSec: SEC, speechSec: SEC, gapSec: SEC, analysedSec: SEC, soundSec: SEC,
+  snorePct: [0, 100], mildFrac: [0, 100], loudFrac: [0, 100], epicFrac: [0, 100], breathPct: [0, 100],
+  index: [0, 1000], appScore: [0, 1000], bdi: [0, 1000], breathRate: [0, 200],
+  coughEvents: [0, 1e5], sneezes: [0, 1e5], version: [0, 1000],
+  noiseFloorDb: [-200, 50], modelBoostDb: [-100, 100],
+};
+const NUM_FIELDS = Object.keys(NUM_RANGES);
+const inRange = (k, v) => (finite(v) && v >= NUM_RANGES[k][0] && v <= NUM_RANGES[k][1] ? v : null);
+/** A number outside its range becomes null (unknown), on a night from any file. */
+function clampNums(n) {
+  for (const k of NUM_FIELDS) if (n[k] !== undefined && n[k] !== null) n[k] = inRange(k, n[k]);
+  return n;
+}
 
 // imported nights saved before 0.1.4 had another source name and id prefix: 'xx-YYYYMMDD-HHMM' becomes 'im-YYYYMMDD-HHMM'
 const importedId = (id) => id.replace(/^(?!im-)[a-z]+-(?=\d{8}-\d{4}$)/, 'im-');
@@ -234,35 +260,39 @@ const importedId = (id) => id.replace(/^(?!im-)[a-z]+-(?=\d{8}-\d{4}$)/, 'im-');
  * A night from an older version comes out in the current form (any source other than bedside is an imported night).
  */
 export function sanitizeNight(n) {
-  if (!n || typeof n !== 'object' || typeof n.id !== 'string' || !n.id || n.id.length >= 80 || !okTime(n.start)) return null;
+  if (!n || typeof n !== 'object' || typeof n.id !== 'string' || !n.id || n.id.length >= 80 || !okStart(n.start)) return null;
   const imported = typeof n.source === 'string' && n.source !== 'bedside';
   const out = {
     id: imported ? importedId(n.id) : n.id,
     source: imported ? 'imported' : 'bedside',
     start: n.start,
-    end: okTime(n.end) && n.end >= n.start ? n.end : n.start,
+    end: finite(n.end) && n.end >= n.start && n.end - n.start <= MAX_SPAN ? n.end : n.start,
     tags: cleanTags(n.tags, 50) || [],
     rating: Number.isInteger(n.rating) && n.rating >= 1 && n.rating <= 5 ? n.rating : null,
     notes: typeof n.notes === 'string' ? n.notes.slice(0, 2000) : '',
   };
   if (n.kind === 'nap') out.kind = 'nap';
   if (n.manual === true && !imported) out.manual = true;
-  // corrected bed and wake times: each must be a real time, and together they must make a span of up to 48 hours
-  const bs = okTime(n.bedStart) ? n.bedStart : null;
-  const be = okTime(n.bedEnd) ? n.bedEnd : null;
+  // corrected bed and wake times: each within 48 hours of the start, and together a span of up to 48 hours
+  const near = (v) => (finite(v) && Math.abs(v - out.start) <= MAX_SPAN ? v : null);
+  const bs = near(n.bedStart);
+  const be = near(n.bedEnd);
   const s = bs ?? out.start, e = be ?? out.end;
   if ((bs !== null || be !== null) && e > s && e - s <= 48 * 3600000) {
     if (bs !== null) out.bedStart = bs;
     if (be !== null) out.bedEnd = be;
   }
-  for (const k of NUM_FIELDS) out[k] = finite(n[k]) ? n[k] : null;
+  for (const k of NUM_FIELDS) out[k] = inRange(k, n[k]);
   // before 0.1.4 the breathing columns were stored under the export's own names
-  if (out.breathPct === null && finite(n.breathFlowPct)) out.breathPct = n.breathFlowPct;
+  if (out.breathPct === null) out.breathPct = inRange('breathPct', n.breathFlowPct);
   const breath = typeof n.breathLabel === 'string' ? n.breathLabel : n.breathFlow;
   if (typeof breath === 'string') out.breathLabel = breath.slice(0, 40);
   if (n.settings && typeof n.settings === 'object') {
     out.settings = {};
-    for (const k of ['threshold', 'minRun', 'mildBelow', 'epicFrom']) if (finite(n.settings[k])) out.settings[k] = n.settings[k];
+    for (const k of ['threshold', 'minRun', 'mildBelow', 'epicFrom']) {
+      const [lo, hi] = SETTING_RANGES[k], v = n.settings[k];
+      if (finite(v) && v >= lo && v <= hi) out.settings[k] = v;
+    }
   }
   if (Array.isArray(n.gaps)) {
     out.gaps = n.gaps.filter((g) => g && okTime(g.start) && okTime(g.end) && g.end >= g.start).slice(0, 2000)
@@ -321,8 +351,28 @@ export function readBackup(text) {
   let o;
   try { o = JSON.parse(text); } catch { throw new Error('Not a bedside backup (not valid JSON).'); }
   if (!o || o.kind !== BACKUP_KIND || !Array.isArray(o.nights)) throw new Error('Not a bedside backup.');
+  if (finite(o.version) && o.version > BACKUP_VERSION) throw new Error('This backup was made by a newer version of bedside. Update bedside, then restore it.');
   const nights = o.nights.slice(0, 20000).map(sanitizeNight).filter(Boolean);
   const ids = new Set(nights.filter((n) => n.source === 'bedside').map((n) => n.id));
   const frames = (Array.isArray(o.frames) ? o.frames.slice(0, 20000) : []).map(sanitizeFrames).filter((f) => f && ids.has(f.id));
   return { nights, frames, settings: o.settings && typeof o.settings === 'object' ? o.settings : null, skipped: o.nights.length - nights.length };
+}
+
+/** A restored night that replaces one already on the phone keeps the phone's notes, tags and rating where the backup has none. */
+export function mergeRestored(existing, incoming) {
+  if (!existing) return incoming;
+  return {
+    ...incoming,
+    notes: incoming.notes || existing.notes || '',
+    tags: incoming.tags && incoming.tags.length ? incoming.tags : existing.tags || [],
+    rating: incoming.rating ?? existing.rating ?? null,
+  };
+}
+
+/**
+ * Settings from a backup (already checked by sanitizeSettings), except that clips are never kept for a shorter time
+ * than now: a lower value would delete clips at the next start, and backups don't hold clips, so that can't be undone.
+ */
+export function mergeRestoredSettings(current, restored) {
+  return { ...restored, clipDays: Math.max(current.clipDays, restored.clipDays) };
 }

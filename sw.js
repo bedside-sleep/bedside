@@ -1,7 +1,7 @@
 // sw.js: offline support. Caches the app's own files (including the sound model) on install,
 // then serves them from the cache. It never contacts any other site.
 
-const VERSION = 'bedside-v0.1.23';
+const VERSION = 'bedside-v0.1.24';
 const FILES = [
   './',
   'index.html',
@@ -37,8 +37,14 @@ const FILES = [
 ];
 
 self.addEventListener('install', (e) => {
-  // cache: 'reload' skips the browser's HTTP cache, so a new version never installs stale copies
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))));
+  // cache: 'reload' skips the browser's own cache, and the version in the address gets past GitHub's delivery cache,
+  // which can serve the old copy of a file for some minutes after a release. Each file is stored under its plain name.
+  // If any file fails, the install fails and the phone keeps the version it has until the next try.
+  e.waitUntil(caches.open(VERSION).then((c) => Promise.all(FILES.map((f) =>
+    fetch(new Request(f + '?v=' + VERSION, { cache: 'reload' })).then((r) => {
+      if (!r.ok) throw new Error(`${f}: ${r.status}`);
+      return c.put(f, r);
+    })))));
 });
 
 self.addEventListener('activate', (e) => {

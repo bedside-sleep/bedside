@@ -3,7 +3,7 @@
 import { Detector } from './detector.js';
 import { Recorder, recoverUnfinishedNight } from './recorder.js';
 import { db } from './db.js';
-import { parseImport, upgradeNight, mergeImported, nightsToCsv, makeBackup, readBackup, sanitizeSettings, backupAge } from './io.js';
+import { parseImport, upgradeNight, mergeImported, nightsToCsv, makeBackup, readBackup, sanitizeSettings, backupAge, mergeRestored, mergeRestoredSettings, MIN_MS } from './io.js';
 import { nightTimeline, soundChart, clipWave, trendChart, weekdayChart, sleepTrendChart, diaryChart, HOURS, ring, weekBars, spark, icon, classAt } from './charts.js';
 import { rolling, byWeekday, tagComparison, headline, inRange, nightOf, WEEKDAYS } from './stats.js';
 import {
@@ -17,7 +17,7 @@ import { nightProblems, needDb, barPos, driftStep, MIC_CHECK_SEC } from './dark.
 import { watchViewport } from './viewport.js';
 import { sleepBand, bandRanges, bandLegend, bandCounts, BANDS, BAND_NAMES, BAND_COLORS, GOAL_DEFAULT, goalOf, longFrom, hoursText, snoreStep, SNORE_RANGES } from './bands.js';
 
-export const VERSION = '0.1.23';
+export const VERSION = '0.1.24';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -659,7 +659,7 @@ function calendar(all, mode) {
   const days = sleepDays(all);
   const byKey = new Map(days.map((d) => [d.key, d]));
   const today = new Date(); today.setHours(0, 0, 0, 0);
-  const oldest = days.length ? new Date(days[0].date) : today;
+  const oldest = days.length ? new Date(Math.max(days[0].date, MIN_MS)) : today; // never before 2000: an odd stored date can't ask for thousands of months
   const months = app.calMonths || 3;
   const value = (d) => {
     if (!d) return null;
@@ -1378,11 +1378,15 @@ async function renderSettings() {
     if (f.size > 200 * 1024 * 1024) { toast('That file is too large for a bedside backup.'); return; }
     try {
       const { nights: list, frames, settings, skipped } = readBackup(await f.text());
-      if (!confirm(`Restore ${list.length} nights` + (settings ? ' and the settings' : '') + ' from this backup? Nights with the same date are replaced.')) return;
-      await db.putNights(list);
-      if (frames.length) await db.putFramesList(frames);
-      if (settings) { app.settings = sanitizeSettings(settings, SETTING_DEFAULTS); await saveSettings(); }
-      toast(`Restored ${list.length} nights` + (skipped ? `, skipped ${skipped}` : '') + '.');
+      const have = new Map((await db.allNights()).map((n) => [n.id, n]));
+      const again = list.filter((n) => have.has(n.id)).length;
+      if (!confirm(`Restore ${list.length} night${list.length === 1 ? '' : 's'} from this backup?`
+        + (again ? ` ${list.length - again} new; ${again} already on this phone ${again === 1 ? 'is' : 'are'} replaced by the backup’s copy (where the backup has no notes, tags or rating, the phone’s are kept).` : '')
+        + (settings ? ' The settings are restored too, but clips are never kept for a shorter time than now.' : '')
+        + (skipped ? ` ${skipped} can’t be read and will be skipped.` : ''))) return;
+      await db.restore(list.map((n) => mergeRestored(have.get(n.id), n)), frames); // all or nothing
+      if (settings) { app.settings = mergeRestoredSettings(app.settings, sanitizeSettings(settings, SETTING_DEFAULTS)); await saveSettings(); }
+      toast(`Restored ${list.length} night${list.length === 1 ? '' : 's'}` + (skipped ? `, skipped ${skipped}` : '') + '.');
       route();
     } catch (e) { toast(e.message, 8000); }
   });
@@ -1441,7 +1445,8 @@ async function renderSettings() {
       more('What a backup holds, and where it goes',
         'Nights, tags, settings and the moment-by-moment scores used for re-scoring. Not audio clips.',
         'On a phone, Back up opens the share menu (Save to Files, a cloud drive, AirDrop…). Keep the file off the phone: deleting bedside from your Home Screen may delete its data too.',
-        'Restore asks first, then replaces nights that have the same date.'),
+        'Restore asks first, then replaces nights that have the same date.',
+        'The file isn’t locked: anyone who gets it can read your sleep times, notes and tags.'),
     ),
     h('div', { class: 'card' }, cardH('Import and export', 'CSV files'),
       h('div', { class: 'set-row' }, what('Import snore history', 'The CSV from another app’s data export'), filePick('Choose file', impFile)),
@@ -1452,7 +1457,7 @@ async function renderSettings() {
       h('p', { class: 'lead', text: 'No account, no server, no analytics, no ads.' }),
       h('p', { class: 'hint', text: 'bedside is not a medical device and cannot detect sleep apnea. If you have loud snoring with gasping or pauses, see a doctor.' }),
       more('How that is enforced',
-        'The app’s security policy only lets the page load and fetch from its own site, so it has no way to send recordings or results to anyone else.',
+        'The app’s security policy only lets the page load and fetch from its own site, and every release is checked for code that could send anything elsewhere.',
         'Snore detection uses Google’s open YAMNet sound model, running on the phone.'),
     ),
     h('div', { class: 'card' }, cardH('On this phone'),

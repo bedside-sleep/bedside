@@ -57,6 +57,19 @@ export const db = {
     await tx('frames', 'readwrite', (s) => req2p(s.delete(id)));
     return tx('nights', 'readwrite', (s) => req2p(s.delete(id)));
   },
+  /** A restore in one transaction: if anything fails (storage full, most likely), nothing is written. */
+  async restore(nights, frames) {
+    const d = await open();
+    return new Promise((resolve, reject) => {
+      const t = d.transaction(['nights', 'frames'], 'readwrite');
+      const ns = t.objectStore('nights'), fs = t.objectStore('frames');
+      for (const n of nights) ns.put(n);
+      for (const f of frames) fs.put(f);
+      t.oncomplete = () => resolve();
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error || new Error('Storage transaction aborted'));
+    });
+  },
   async putFrames(f) { return tx('frames', 'readwrite', (s) => req2p(s.put(f))); },
   async putFramesList(list) { return tx('frames', 'readwrite', (s) => Promise.all(list.map((f) => req2p(s.put(f))))); },
   async getFrames(id) { return tx('frames', 'readonly', (s) => req2p(s.get(id))); },
