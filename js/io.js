@@ -125,8 +125,9 @@ export function parseImport(text) {
 const esc = (v) => {
   if (v === null || v === undefined) return '';
   const s = String(v);
-  // neutralise spreadsheet formulas (CSV injection) and quote when needed; only real numbers may start with '-'
-  const safe = typeof v !== 'number' && /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+  // neutralise spreadsheet formulas (CSV injection) and quote when needed; only real numbers may start with '-'.
+  // Apostrophes before a formula character get one more ('=x becomes ''=x), so a spreadsheet that strips one reads it back exactly.
+  const safe = typeof v !== 'number' && /^'*[=+\-@\t\r\n]/.test(s) ? "'" + s : s;
   return /[",\n\r]/.test(safe) ? '"' + safe.replace(/"/g, '""') + '"' : safe;
 };
 
@@ -232,9 +233,7 @@ export function sanitizeSettings(raw, defaults) {
   return out;
 }
 
-const MAX_MS = 8.64e15; // the largest date JavaScript can hold
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
-const okTime = (v) => finite(v) && Math.abs(v) <= MAX_MS;
 const SEC = [0, 2e5]; // up to 55 hours
 /** Allowed range for each number on a night: wide enough for any real value, so only typos and crafted files fall outside. */
 const NUM_RANGES = {
@@ -295,7 +294,8 @@ export function sanitizeNight(n) {
     }
   }
   if (Array.isArray(n.gaps)) {
-    out.gaps = n.gaps.filter((g) => g && okTime(g.start) && okTime(g.end) && g.end >= g.start).slice(0, 2000)
+    // pauses inside the night only: a pause dated years away would turn into millions of minutes on the night page
+    out.gaps = n.gaps.filter((g) => g && near(g.start) !== null && near(g.end) !== null && g.end >= g.start).slice(0, 2000)
       .map((g) => ({ start: g.start, end: g.end, reason: typeof g.reason === 'string' ? g.reason.slice(0, 40) : 'gap' }));
   }
   if (Array.isArray(n.timeline)) {
@@ -351,7 +351,9 @@ export function readBackup(text) {
   let o;
   try { o = JSON.parse(text); } catch { throw new Error('Not a bedside backup (not valid JSON).'); }
   if (!o || o.kind !== BACKUP_KIND || !Array.isArray(o.nights)) throw new Error('Not a bedside backup.');
-  if (finite(o.version) && o.version > BACKUP_VERSION) throw new Error('This backup was made by a newer version of bedside. Update bedside, then restore it.');
+  // every bedside backup has carried a whole-number version since the first one: anything else isn't ours
+  if (!Number.isInteger(o.version) || o.version < 1) throw new Error('Not a bedside backup (no version number).');
+  if (o.version > BACKUP_VERSION) throw new Error('This backup was made by a newer version of bedside. Update bedside, then restore it.');
   const nights = o.nights.slice(0, 20000).map(sanitizeNight).filter(Boolean);
   const ids = new Set(nights.filter((n) => n.source === 'bedside').map((n) => n.id));
   const frames = (Array.isArray(o.frames) ? o.frames.slice(0, 20000) : []).map(sanitizeFrames).filter((f) => f && ids.has(f.id));

@@ -5,8 +5,10 @@ Fails (exit 1) if the files that would be published:
   - include private paths, or a data file other than the model's own files
   - contain any string from .private/never-publish.txt (one per line; that file is never committed, and must not be empty)
   - contain a personal folder path (C:\\Users\\..., /Users/..., /home/...) or an e-mail address other than GitHub's noreply ones
-  - let the app or its test pages reference an outside address, or use innerHTML / eval-like calls
+  - let the app or its test pages reference an outside address (in any letter case), or use innerHTML / eval-like calls
   - carry a Content Security Policy with any directive or source not on the allow-list below, or load anything before it
+  - carry frames, plug-ins, forms, a base address, refresh redirects, link pings, prefetch hints or script addresses,
+    or lack the no-referrer tag
   - leave an app file out of the service worker's offline list, list a file that isn't there, or let its cache
     version drift from the app version
   - change an app file without bumping the version (installed phones would never see the change)
@@ -36,7 +38,15 @@ CODE_BAN = [r"\.innerHTML\b", r"\.outerHTML\b", r"insertAdjacentHTML", r"documen
             r"\bimport\s*\(", r"set(?:Timeout|Interval)\s*\(\s*['\"`]",
             # ... and ways data could leave that the Content Security Policy doesn't cover (navigation, WebRTC, beacons)
             r"\bRTCPeerConnection\b", r"\bsendBeacon\b", r"\bWebSocket\b", r"\bEventSource\b", r"\bwindow\.open\s*\(",
-            r"\blocation\.(?:assign|replace)\s*\(", r"\blocation(?:\.href)?\s*=(?!=)"]
+            r"\blocation\.(?:assign|replace)\s*\(", r"\blocation(?:\.href)?\s*=(?!=)",
+            # added 12/12 (ported from vn-cards): elements that load or send something, made from script
+            r"(?i)(?:createElement(?:NS)?\s*\([^)]*?|\bh\s*\(\s*)['\"](?:i?frame|frameset|object|embed|applet|form|base|portal)['\"]",
+            r"(?i)javascript\s*:"]
+# Markup no page may carry (case-insensitive): frames, plug-ins, forms, a base address, a refresh redirect,
+# hints that make the browser contact another site, link pings, script addresses
+HTML_BAN = [r"<\s*(?:i?frame|frameset|object|embed|applet|form|base|portal)\b", r"http-equiv\s*=\s*['\"]?refresh",
+            r"\brel\s*=\s*['\"]?[^'\">]*\b(?:dns-prefetch|preconnect|prefetch|prerender)\b", r"\sping\s*=", r"javascript\s*:"]
+REFERRER = re.compile(r'<meta\s+name="referrer"\s+content="no-referrer"\s*/?>')
 PINS = ROOT / "tools" / "third_party_sha256.txt"
 HOME_PATH = re.compile(r"(?:[A-Za-z]:)?[\\/]+(?:Users|home)[\\/]+[A-Za-z0-9._ -]+[\\/]", re.I)
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
@@ -94,8 +104,13 @@ def check_csp(html_name: str, t: str, errors: list[str]) -> None:
         errors.append(f"CSP in {html_name} comes after a script or stylesheet")
     if re.search(r"<script(?![^>]*\bsrc=)[^>]*>", t):
         errors.append(f"inline script in {html_name}")
-    if re.search(r"\son[a-z]+=", t):
+    if re.search(r"\son[a-z]+=", t, re.I):
         errors.append(f"inline event handler in {html_name}")
+    for pat in HTML_BAN:
+        if re.search(pat, t, re.I):
+            errors.append(f"banned markup {pat} in {html_name}")
+    if not REFERRER.search(t):
+        errors.append(f'no <meta name="referrer" content="no-referrer"> in {html_name}')
 
 
 def load_never(errors: list[str]) -> list[str]:
@@ -190,7 +205,7 @@ def main() -> int:
     pages = [f for f in texts if f.endswith((".html", ".js", ".css", ".webmanifest")) and not f.startswith("vendor/")]
     for f in pages:
         t = texts[f]
-        for u in re.findall(r"(?:https?|wss?|ftp)://[^\s'\"`)]+", t):
+        for u in re.findall(r"(?:https?|wss?|ftp)://[^\s'\"`)]+", t, re.I):  # browsers accept HTTPS:// too
             if u not in OK_URLS:
                 errors.append(f"outside address in {f}: {u}")
         if re.search(r"""(?:src=|href=|url\(|['"`])\s*//[A-Za-z0-9]""", t):

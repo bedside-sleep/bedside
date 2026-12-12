@@ -3,7 +3,7 @@
 import { Detector } from './detector.js';
 import { Recorder, recoverUnfinishedNight } from './recorder.js';
 import { db } from './db.js';
-import { parseImport, upgradeNight, mergeImported, nightsToCsv, makeBackup, readBackup, sanitizeSettings, backupAge, mergeRestored, mergeRestoredSettings, MIN_MS } from './io.js';
+import { parseImport, upgradeNight, mergeImported, nightsToCsv, makeBackup, readBackup, sanitizeSettings, backupAge, mergeRestored, mergeRestoredSettings, MIN_MS, okStart } from './io.js';
 import { nightTimeline, soundChart, clipWave, trendChart, weekdayChart, sleepTrendChart, diaryChart, HOURS, ring, weekBars, spark, icon, classAt } from './charts.js';
 import { rolling, byWeekday, tagComparison, headline, inRange, nightOf, WEEKDAYS } from './stats.js';
 import {
@@ -17,7 +17,7 @@ import { nightProblems, needDb, barPos, driftStep, MIC_CHECK_SEC } from './dark.
 import { watchViewport } from './viewport.js';
 import { sleepBand, bandRanges, bandLegend, bandCounts, BANDS, BAND_NAMES, BAND_COLORS, GOAL_DEFAULT, goalOf, longFrom, hoursText, snoreStep, SNORE_RANGES } from './bands.js';
 
-export const VERSION = '0.1.24';
+export const VERSION = '0.1.25';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -147,8 +147,14 @@ async function route() {
 }
 
 // ---------- Tonight ----------
+/**
+ * Nights dated 2000 to two days from now: the only ones the day maths sees. A file restored before 0.1.24 could hold
+ * others (year 275760, say); those stay in the list, where their page opens and Delete works, but out of every count.
+ */
+const inTime = (n) => okStart(n.start);
+
 async function renderTonight() {
-  const nights = await db.allNights();
+  const nights = (await db.allNights()).filter(inTime);
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
   const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
   const status = h('span', { id: 'model-status', role: 'status', text: app.detector ? 'Sound model ready.' : 'Loading the sound model…' });
@@ -622,7 +628,7 @@ async function renderNights(arg) {
     setView(...head, h('p', { class: 'muted', text: 'No nights yet. Record one from Tonight, or import your history from another app in Settings.' }), add);
     return;
   }
-  setView(...head, ...(mode === 'list' ? nightList(all) : calendar(all, mode)), add);
+  setView(...head, ...(mode === 'list' ? nightList(all) : calendar(all.filter(inTime), mode)), add);
 }
 
 function nightList(all) {
@@ -787,7 +793,8 @@ async function renderNight(id) {
   const bedHero = h('div', { class: 'herotext' },
     h('span', { class: 'lab', text: nap ? 'Nap' : 'In bed' }), h('span', { class: 'num', text: dur(inBedSec(n)) }),
     h('span', { class: 'time', text: `${hm(t.start)} → ${hm(t.end)}` }));
-  const dayWord = shortDay(parseKey(dk).getTime());
+  const dk0 = parseKey(dk);
+  const dayWord = dk0 ? shortDay(dk0.getTime()) : dk; // a year past 9999 has no 4-digit key: show the key as it is
   const counts = h('div', { class: 'rows in-card' }, h('a', { href: '#day/' + dk, 'aria-label': `Counts toward ${dayWord}` + (day ? `: ${dur(day.totalSec)} of sleep that day` : '') },
     h('span', {}, 'Counts toward ', h('b', { text: dayWord })),
     h('span', { class: 'go', text: (day ? `${dur(day.totalSec)} in all ` : '') + '›' })));
@@ -1013,7 +1020,7 @@ async function renderDay(key) {
 // ---------- Add a night or nap by hand ----------
 async function renderAdd(arg) {
   const kind = arg === 'nap' ? 'nap' : 'night';
-  const all = await db.allNights();
+  const all = (await db.allNights()).filter(inTime);
   const now = new Date();
   let s, e, fromAvg = false;
   if (kind === 'nap') {
@@ -1198,7 +1205,7 @@ async function rescoreAll(threshold) {
 const hrs = (hours) => (Number.isFinite(hours) ? dur(hours * 3600) : '–');
 
 async function renderTrends(rangeArg) {
-  const all = await db.allNights();
+  const all = (await db.allNights()).filter(inTime);
   const key = ['30', '90', '365', 'all'].includes(rangeArg) ? rangeArg : 'all';
   const days = { '30': 30, '90': 90, '365': 365, all: 0 }[key];
   const recs = inRange(all, days);
@@ -1433,6 +1440,7 @@ async function renderSettings() {
         h('div', { class: 'field' }, h('label', { for: 'clips', text: 'Keep per night' }), h('div', { class: 'unit' }, clips, h('span', { text: 'clips' }))),
         h('div', { class: 'field' }, h('label', { for: 'keep', text: 'Delete after' }), h('div', { class: 'unit' }, keep, h('span', { text: 'days' }))),
       ),
+      h('p', { class: 'hint', text: 'A clip records the whole room, so it can hold any sound, talking included. Clips stay on this phone, aren’t in backups, and are deleted after the days set here.' }),
     ),
     h('div', { class: 'card' }, cardH('Tags', `${s.tagSet.length} offered on each night`),
       s.tagSet.length ? tagChips : h('p', { class: 'muted', text: 'No tags in the list.' }),

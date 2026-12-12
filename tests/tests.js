@@ -239,7 +239,7 @@ async function unit() {
     ok(sanitizeSettings({ tagSet: [' x ', 3, 'x'] }, D).tagSet.join() === 'x', 'tags trimmed, de-duplicated, strings only');
     const B = new Date(2026, 0, 10, 22).getTime(); // nights must start between 2000 and now
     ok(sanitizeNight({ id: 'n', start: 1e300 }) === null && sanitizeNight({ id: 5, start: B }) === null, 'impossible dates and ids rejected');
-    const n = sanitizeNight({ id: 'n', start: B, end: B - 500, tags: 5, rating: 9, notes: 7, snorePct: '3', timeline: [[1, 'x'], 'bad'], gaps: [{ start: 1, end: 2, reason: 3 }], extra: 'y' });
+    const n = sanitizeNight({ id: 'n', start: B, end: B - 500, tags: 5, rating: 9, notes: 7, snorePct: '3', timeline: [[1, 'x'], 'bad'], gaps: [{ start: B + 1000, end: B + 2000, reason: 3 }], extra: 'y' });
     ok(n.end === B && n.tags.length === 0 && n.rating === null && n.notes === '' && n.snorePct === null && !('extra' in n), 'fields rebuilt');
     ok(n.timeline.length === 1 && n.timeline[0][1] === 0 && n.gaps[0].reason === 'gap', 'timeline and gaps cleaned');
   });
@@ -590,6 +590,42 @@ async function unit() {
     ok(mergeRestored(undefined, { id: 'z' }).id === 'z', 'a new night as it is');
     ok(mergeRestoredSettings({ clipDays: 365 }, { clipDays: 30, threshold: 0.4 }).clipDays === 365, 'a backup never shortens clip keeping');
     ok(mergeRestoredSettings({ clipDays: 30 }, { clipDays: 90 }).clipDays === 90, 'but can lengthen it');
+  });
+
+  await test('hardening 12/12 (from vn-cards): backup version, spreadsheet escapes and pause dates', () => {
+    const refused = (version) => { try { readBackup(JSON.stringify({ kind: 'bedside-backup', version, nights: [] })); return false; } catch { return true; } };
+    ok(refused(undefined) && refused('1') && refused(1.5) && refused(0) && refused(-1) && refused(null), 'a missing or odd version is refused');
+    ok(!refused(1), 'version 1 is read');
+    const csv = nightsToCsv([{ id: 'n1', source: 'bedside', start: 0, end: 0, notes: '\n=1+1', tags: ["'=2+2", "'tis"] }]);
+    ok(csv.includes("\"'\n=1+1\""), 'a note starting with a line break is escaped');
+    ok(csv.includes("''=2+2") && csv.includes("'tis") && !csv.includes("''tis"), 'apostrophes before a formula get one more; plain text is left alone');
+    const B = new Date(2026, 0, 10, 22).getTime();
+    const n = sanitizeNight({ id: 'a', start: B, end: B + 8 * 3600000, gaps: [{ start: B + 3600000, end: B + 3660000, reason: 'mic muted' }, { start: 1e15, end: 2e15, reason: 'x' }, { start: -1e15, end: B, reason: 'y' }] });
+    ok(n.gaps.length === 1 && n.gaps[0].reason === 'mic muted', `pauses dated far from the night are dropped (${n.gaps.length} kept)`);
+  });
+
+  await test('hardening 12/12 (from vn-cards): a hostile backup', () => {
+    const B = new Date(2026, 0, 10, 22).getTime();
+    const wrap = (o) => JSON.stringify({ kind: 'bedside-backup', version: 1, ...o });
+    // odd ids and keys: stored as plain text, never reach the object prototype
+    const r = readBackup(wrap({
+      nights: [{ id: '__proto__', source: 'bedside', start: B, tags: ['__proto__', 'constructor'] }, { id: 'constructor', start: B + 86400000, constructor: 5 }],
+      settings: JSON.parse('{"__proto__": {"threshold": 0.9}, "constructor": 1, "threshold": 0.6}'),
+    }));
+    ok(r.nights.length === 2 && r.nights[0].id === '__proto__' && r.nights[0].tags.length === 2, 'odd ids and tags are kept as text');
+    const s = sanitizeSettings(r.settings, DEFAULTS);
+    ok(s.threshold === 0.6 && Object.getPrototypeOf(s) === Object.prototype && !Object.hasOwn(s, 'constructor') && ({}).threshold === undefined, 'odd settings keys are dropped; nothing leaks onto other objects');
+    const shapes = (o) => { try { return readBackup(wrap(o)); } catch { return 'refused'; } };
+    ok(shapes({ nights: {} }) === 'refused' && shapes({ nights: 'x' }) === 'refused', 'nights that are not a list: refused');
+    const odd = shapes({ nights: [], frames: { a: 1 }, settings: [1, 2] });
+    ok(odd.frames.length === 0 && sanitizeSettings(odd.settings, DEFAULTS).threshold === DEFAULTS.threshold, 'frames or settings of the wrong shape are ignored');
+    const deep = '['.repeat(200000) + ']'.repeat(200000);
+    let res;
+    try { res = readBackup(`{"kind":"bedside-backup","version":1,"nights":[{"id":"z","start":${B},"notes":${deep},"tags":${deep}}],"settings":{"threshold":${deep}}}`); } catch { res = 'refused'; }
+    ok(res === 'refused' || (res.nights[0].notes === '' && res.nights[0].tags.length === 0 && sanitizeSettings(res.settings, DEFAULTS).threshold === DEFAULTS.threshold),
+      `a file nested 200,000 deep is refused, or its deep parts dropped (${res === 'refused' ? 'refused' : 'dropped'})`);
+    const ext = readBackup(wrap({ nights: [{ id: 'a', start: 8.64e15 }, { id: 'b', start: -8.64e15 }, { id: 'c', start: Date.now() + 3 * 86400000 }, { id: 'd', start: B, end: 8.64e15 }] }));
+    ok(ext.nights.length === 1 && ext.nights[0].id === 'd' && ext.nights[0].end === B && ext.skipped === 3, 'extreme and future dates: refused, or cut back to the start');
   });
 
   await test('night screen: a problem is named, worst first, in plain words with what to do', () => {
