@@ -1,12 +1,12 @@
 # bedside
 
-Snore tracking that stays on your phone. A small web app: add it to your Home Screen, leave it open by the bed, and in the morning see how much you snored, when, and how loud, with short clips of the loudest moments.
+Sleep and snore tracking that stays on your phone. A small web app: add it to your Home Screen, leave it open by the bed, and in the morning see how long you slept and how much you snored, when, and how loud, with short clips of the loudest moments. Naps and nights entered by hand count too, against a sleep goal you set, with a calendar, a sleep diary and trends over time.
 
 **Open it:** <https://bedside-sleep.github.io/bedside/>
 
 **Privacy is the point.** No account, no server, no analytics, no ads. Everything is stored on the device (IndexedDB). The page's Content Security Policy only lets it load and fetch from its own site, so the app has no way to send recordings or results to anyone else. (A policy set in the page can't block everything a browser can do, such as following a link, but nothing in bedside sends data, and outside scripts can't be loaded into it.)
 
-## How it works
+## How snoring is found
 
 - The microphone feeds an AudioWorklet; audio is resampled to 16 kHz in the page.
 - Every ~1.9 s, Google's open [YAMNet](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet) sound model (run with TensorFlow.js, served from this repo) labels each 0.48 s slice. Slices scoring high for *Snoring* or *Snort*, for about a second or more, count as snoring.

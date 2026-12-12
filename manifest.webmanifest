@@ -1,7 +1,7 @@
 {
   "name": "bedside",
   "short_name": "bedside",
-  "description": "Snore tracking that stays on your phone.",
+  "description": "Sleep and snore tracking that stays on your phone.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
