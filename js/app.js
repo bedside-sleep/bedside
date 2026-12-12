@@ -12,11 +12,12 @@ import {
 } from './sleep.js';
 import { DEFAULTS, rescore, soundTrace } from './night.js';
 import { diagnose } from './diagnose.js';
-import { modelBoostDb, wavPeaks } from './dsp.js';
+import { wavPeaks } from './dsp.js';
+import { nightProblems, needDb, barPos, driftStep, MIC_CHECK_SEC } from './dark.js';
 import { watchViewport } from './viewport.js';
 import { sleepBand, bandRanges, bandLegend, bandCounts, BANDS, BAND_NAMES, BAND_COLORS, GOAL_DEFAULT, goalOf, longFrom, hoursText, snoreStep, SNORE_RANGES } from './bands.js';
 
-export const VERSION = '0.1.22';
+export const VERSION = '0.1.23';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -397,14 +398,13 @@ async function startNight(btn, test = false, kind = 'night') {
   const label = btn.textContent;
   btn.disabled = true;
   btn.textContent = 'Starting…';
-  app.lastGap = null; // last night's messages don't belong on tonight's screen
+  app.heard = false; // tonight's mic check starts afresh
   app.lastError = null;
   try {
     const detector = await getDetector();
     const testBuffer = test ? await loadTestBuffer() : null;
     app.recorder = new Recorder({ detector, settings: app.settings, testBuffer, kind });
     app.recorder.addEventListener('tick', (e) => updateDark(e.detail));
-    app.recorder.addEventListener('gap', (e) => { app.lastGap = e.detail.reason; });
     app.recorder.addEventListener('error', (e) => { app.lastError = e.detail.message; });
     app.recorder.addEventListener('wakelock', () => { if (app.recorder) updateDark(app.recorder.stats()); });
     await app.recorder.start();
@@ -437,102 +437,166 @@ function showDark() {
   updateDark(st);
 }
 
-function updateDark(st) {
-  const clock = document.getElementById('dark-clock');
-  const status = document.getElementById('dark-status');
-  const live = document.getElementById('dark-live');
-  const s = st.summary || {};
-  // only touch the page when the text changes: this runs every second, all night
-  const set = (e, text) => { if (e.textContent !== text) e.textContent = text; };
-  set(clock, hm(Date.now()));
-  set(status, (app.recorder && app.recorder.kind === 'nap' ? 'Nap · ' : '') + (st.gapOpen ? 'Paused' : 'Recording') + ` ${dur(st.elapsedSec)} · snoring ${dur(s.snoreSec || 0)}`);
-  if (document.getElementById('dark-controls').hidden) return; // the details aren't on screen
-  const alerts = [];
-  if (!st.wakeLock) alerts.push('Screen may lock: keep bedside open and set Auto-Lock to Never tonight.');
-  if (st.gapOpen) alerts.push('Not recording right now (' + (app.lastGap || 'paused') + ').');
-  if (app.lastError) alerts.push('Problem: ' + app.lastError);
-  const kids = [
-    levelBar(st),
-    h('div', { text: `Level ${st.level} dB · room ${st.floor ?? '–'} dB` + (st.boostDb ? ` · boost +${st.boostDb} dB` : '') }),
-    h('div', { text: `Hearing: ${st.top || '…'}` }),
-    h('div', { text: `Checked ${st.analysedFrames} · skipped as quiet ${st.skippedFrames} · pauses ${st.gaps}` }),
-    ...alerts.map((a) => h('div', { class: 'alert', text: a })),
-  ];
-  live.replaceChildren(...kids);
-}
+let darkStopping = false; // while a stopped night is being saved: nothing may write over "Stopped"
+let alertKey = '';
 
 /**
- * The sound right now on a bar from -100 to -20 dBFS, with the room's quiet level (grey mark) and the level at which
- * the model hears well (line). The line sits where the boosted model input reaches -50 dBFS: in the 12/10 bench
- * the model caught about half of the snoring clips at that input level, and most of them 10 dB above it.
- * It uses the boost the room's floor calls for, not the last window's (a loud moment lowers that one), so it stays put.
+ * Runs every second, all night, so it only touches the page when a text changes. In the dim state only the clock and
+ * one status line are on screen; a problem turns that line amber with a ring and new words, without lighting the
+ * screen (it would wake the sleeper for something they can't fix asleep).
  */
-function levelBar(st) {
-  const lo = -100, hi = -20;
-  const pos = (d) => Math.max(0, Math.min(100, ((d - lo) / (hi - lo)) * 100)) + '%';
-  const bar = h('div', { class: 'level', role: 'img', 'aria-label': `Sound level ${st.level} dB` });
-  const fill = h('i', { class: 'fill' });
-  fill.style.width = pos(st.level); // set through the style object: the page's security policy blocks style attributes
-  bar.append(fill);
-  if (Number.isFinite(st.floor)) { const r = h('i', { class: 'room' }); r.style.left = pos(st.floor); bar.append(r); }
-  const need = h('i', { class: 'need' });
-  need.style.left = pos(-50 - (Number.isFinite(st.floor) ? modelBoostDb(st.floor) : 0));
-  bar.append(need);
-  return h('div', {}, bar, h('div', { class: 'level-key', text: 'bar = sound now · grey = room · line = loud enough for the model' }));
+function updateDark(st) {
+  if (darkStopping) return;
+  const d = document.getElementById('dark');
+  const shown = !document.getElementById('dark-controls').hidden;
+  const set = (e, text) => { if (e.textContent !== text) e.textContent = text; };
+  const problems = nightProblems(st, app.lastError);
+  d.classList.toggle('problem', problems.length > 0);
+  const nap = app.recorder && app.recorder.kind === 'nap' ? 'Nap · ' : '';
+  const rec = `Recording ${dur(st.elapsedSec)}`;
+  set(document.getElementById('dark-clock'), hm(Date.now()));
+  set(document.getElementById('dark-status'), nap + (
+    st.gapOpen ? (shown ? `Not recording · paused ${dur(st.gapSec)}` : 'Not recording · tap to see why')
+      : problems.length && !shown ? `${rec} · tap to check`
+        : `${rec} · snoring ${dur((st.summary && st.summary.snoreSec) || 0)}`));
+  if (!shown) { driftDark(); return; } // the rest isn't on screen
+
+  // what's wrong, then what to do: directly under the status, before anything else
+  const alert = document.getElementById('dark-alert');
+  const key = problems.map((p) => p.head + p.tip).join('|');
+  if (key !== alertKey) {
+    alertKey = key;
+    alert.replaceChildren(...problems.map((p) => h('div', {}, h('b', { text: p.head }), h('span', { text: p.tip }))));
+  }
+  alert.hidden = !problems.length;
+
+  // the live block is built once (setupDark) and only updated: rebuilding it would close the Details fold every second
+  const L = app.darkLive;
+  const need = needDb(st.floor);
+  const loud = st.level >= need;
+  const check = st.elapsedSec < MIC_CHECK_SEC;
+  if (check && loud) app.heard = true;
+  L.meter.hidden = st.gapOpen; // nothing to show while nothing is coming in
+  L.label.hidden = !check;
+  L.line.hidden = !check;
+  set(L.line, app.heard ? 'Heard you: the bar passed the mark.' : 'Say a few words: the bar moves when you speak.');
+  set(L.sub, check ? 'The mark is where bedside starts to hear sounds well.' : loud ? 'Listening · hearing sound' : 'Listening · quiet right now');
+  L.bar.classList.toggle('ok', loud);
+  L.fill.style.width = barPos(st.level); // set through the style object: the page's security policy blocks style attributes
+  L.need.style.left = barPos(need);
+  const words = `Sound level: ${loud ? 'loud enough' : 'quiet'}`;
+  if (L.bar.getAttribute('aria-label') !== words) L.bar.setAttribute('aria-label', words);
+  set(L.d1, `Level ${st.level} dB · room ${st.floor ?? '–'} dB` + (st.boostDb ? ` · boost +${st.boostDb} dB` : ''));
+  set(L.d2, `Hearing: ${st.top || '…'}`);
+  set(L.d3, `Checked ${st.analysedFrames} · skipped as quiet ${st.skippedFrames} · pauses ${st.gaps}`);
+}
+
+/** In the dim state only, move the clock and status a few pixels once a minute, so the same pixels aren't lit all night. */
+function driftDark() {
+  const m = Math.floor(Date.now() / 60000);
+  if (app.driftMin === m) return;
+  app.driftMin = m;
+  const { x, y } = driftStep();
+  document.getElementById('dark-top').style.transform = `translate(${x}px, ${y}px)`;
 }
 
 function setupDark() {
   const d = document.getElementById('dark');
+  const top = document.getElementById('dark-top');
+  const alert = document.getElementById('dark-alert');
   const controls = document.getElementById('dark-controls');
+  const live = document.getElementById('dark-live');
+  const hint = document.getElementById('dark-hint');
   const btn = document.getElementById('stop-btn');
+  const lbl = btn.querySelector('.lbl');
+  const HINT = hint.textContent;
+
+  // the live block: a mic check at bedtime, then one quiet line; the numbers wait behind Details
+  const L = {
+    label: h('div', { class: 'live-label', text: 'Mic check' }),
+    fill: h('i', { class: 'fill' }),
+    need: h('i', { class: 'need' }),
+    line: h('div'),
+    sub: h('div', { class: 'live-sub' }),
+    d1: h('div'), d2: h('div'), d3: h('div'),
+  };
+  L.bar = h('div', { class: 'level', role: 'img' }, L.fill, L.need);
+  L.meter = h('div', {}, L.label, L.bar, L.line, L.sub);
+  L.details = h('details', { class: 'diag' }, h('summary', { text: 'Details' }), L.d1, L.d2, L.d3);
+  live.replaceChildren(L.meter, L.details);
+  app.darkLive = L;
+
   let hideTimer = null;
   const reveal = (on) => {
     d.classList.toggle('show', on);
     controls.hidden = !on;
     clearTimeout(hideTimer);
     if (on) {
+      top.style.transform = ''; // home position whenever it can be read
       if (app.recorder) updateDark(app.recorder.stats());
-      hideTimer = setTimeout(() => reveal(false), 15000);
+      hideTimer = setTimeout(() => reveal(false), d.classList.contains('problem') ? 30000 : 15000); // longer when there's an alert to read
+    } else {
+      alert.hidden = true;
+      L.details.open = false;
+      app.driftMin = Math.floor(Date.now() / 60000); // go dark in the home position; the first step comes with the next minute
+      if (app.recorder) updateDark(app.recorder.stats());
     }
   };
   app.revealDark = reveal;
+  L.details.addEventListener('toggle', () => { if (!controls.hidden) reveal(true); }); // opening Details restarts the countdown
   // any key brings the controls up, so the night can be stopped without a touch screen
   document.addEventListener('keydown', () => { if (!d.hidden && controls.hidden) { reveal(true); btn.focus({ preventScroll: true }); } });
   d.addEventListener('click', (e) => {
-    if (e.target === btn) return;
+    if (darkStopping || e.target.closest('#stop-btn, details')) return;
     reveal(controls.hidden);
   });
   let holdTimer = null;
-  let stopping = false;
   const cancel = () => {
     if (!holdTimer) return;
     clearTimeout(holdTimer);
     holdTimer = null;
     btn.classList.remove('holding');
-    btn.textContent = 'Hold to stop';
-    reveal(true); // let go early: start the 15 s countdown to dark again
+    lbl.textContent = 'Hold to stop';
+    hint.textContent = HINT;
+    reveal(true); // let go early: start the countdown to dark again
   };
   const stop = async () => {
     holdTimer = null;
+    if (darkStopping || !app.recorder) { btn.classList.remove('holding'); return; }
+    darkStopping = true;
+    btn.classList.add('saving');
     btn.classList.remove('holding');
-    if (stopping || !app.recorder) return;
-    stopping = true;
-    btn.textContent = 'Saving…';
+    btn.disabled = true;
+    lbl.textContent = 'Saving…';
+    const nap = app.recorder.kind === 'nap';
+    hint.textContent = nap ? 'Opening the nap…' : 'Opening the night…';
+    const st = app.recorder.stats();
+    document.getElementById('dark-status').textContent = `${nap ? 'Nap · ' : ''}Stopped · ${dur(st.elapsedSec)} · snoring ${dur((st.summary && st.summary.snoreSec) || 0)}`;
+    d.classList.remove('problem');
+    alert.hidden = true;
+    live.hidden = true; // nothing on screen should look like it is still recording
     const rec = await app.recorder.stop().catch((err) => { toast('The night could not be saved (' + err.message + '). bedside will try to save it the next time it opens.', 10000); return null; });
     app.recorder = null;
-    stopping = false;
     d.hidden = true;
     reveal(false);
     setBackgroundInert(false);
-    btn.textContent = 'Hold to stop';
+    darkStopping = false;
+    btn.disabled = false;
+    btn.classList.remove('saving');
+    lbl.textContent = 'Hold to stop';
+    hint.textContent = HINT;
+    live.hidden = false;
+    alertKey = '';
+    alert.replaceChildren();
     if (rec) location.hash = '#night/' + encodeURIComponent(rec.id);
     else route();
   };
   const hold = () => {
-    if (stopping || holdTimer) return;
+    if (darkStopping || holdTimer) return;
     clearTimeout(hideTimer); // don't darken under a finger that is holding
-    btn.classList.add('holding');
-    btn.textContent = 'Keep holding…';
+    btn.classList.add('holding'); // the fill grows across the button over the 2 s (app.css), wider than a thumb
+    lbl.textContent = 'Keep holding…';
+    hint.textContent = 'Keep holding… let go to cancel';
     holdTimer = setTimeout(stop, 2000);
   };
   btn.addEventListener('pointerdown', (e) => { e.preventDefault(); hold(); });

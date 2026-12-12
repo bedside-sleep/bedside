@@ -373,7 +373,8 @@ export class Recorder extends EventTarget {
 
   stats() {
     const s = this.agg ? this.agg.summary(Date.now()) : null;
-    return { ...this.live, elapsedSec: this.startWall ? Math.round((Date.now() - this.startWall) / 1000) : 0, summary: s, gapOpen: !!this.gapOpen };
+    return { ...this.live, elapsedSec: this.startWall ? Math.round((Date.now() - this.startWall) / 1000) : 0, summary: s, gapOpen: !!this.gapOpen,
+      gapSec: this.gapOpen ? Math.max(0, Math.round((Date.now() - this.gapOpen.start) / 1000)) : 0, gapReason: this.gapOpen ? this.gapOpen.reason : null };
   }
 
   async stop() {

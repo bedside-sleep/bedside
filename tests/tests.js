@@ -15,6 +15,8 @@ import {
 import { sleepBand, goalOf, longFrom, bandRanges, bandLegend, bandCounts, snoreStep, hoursText, BAND_COLORS } from '../js/bands.js';
 import { ring, weekBars, spark, diaryChart } from '../js/charts.js';
 import { viewportStuck, nudgeBlocked } from '../js/viewport.js';
+import { nightProblems, gapWords, needDb, barPos, driftStep, MIC_CHECK_SEC } from '../js/dark.js';
+import { Recorder } from '../js/recorder.js';
 
 const out = document.getElementById('out');
 const results = { pass: 0, fail: 0, failures: [], bench: null };
@@ -549,6 +551,39 @@ async function unit() {
     ok(nudgeBlocked(vv(240, 800), { tagName: 'TEXTAREA' }) && nudgeBlocked(vv(240, 800), { tagName: 'INPUT' }), 'a text field has the keyboard');
     ok(nudgeBlocked(vv(240, 800), { tagName: 'DIV', isContentEditable: true }), 'editable');
     ok(nudgeBlocked(vv(120, 400, 2), null), 'pinch-zoomed on purpose');
+  });
+
+  await test('night screen: a problem is named, worst first, in plain words with what to do', () => {
+    const fine = { gapOpen: false, wakeLock: true };
+    ok(nightProblems(fine, null).length === 0, 'all well: nothing');
+    const all = nightProblems({ gapOpen: true, gapReason: 'mic muted', wakeLock: false }, 'clip save failed: x');
+    ok(all.length === 3 && all[0].head === 'The microphone went silent.' && all[1].head === 'Something went wrong.' && all[2].head === 'The screen may lock.', 'not recording, then the error, then the lock');
+    ok(all[1].tip === 'clip save failed: x', 'the error is shown as it came');
+    for (const r of ['mic muted', 'mic stopped', 'screen hidden', 'audio interrupted', 'audio suspended', 'audio stalled', 'something new', null]) {
+      const w = gapWords(r);
+      ok(w.head && w.tip && !/undefined|null/.test(w.head + w.tip), 'words for ' + r);
+    }
+    ok(gapWords('audio interrupted').head === 'The phone paused the sound.' && gapWords('audio stalled').head === 'No sound is coming in.', 'a stall is not a pause the phone made');
+    ok(MIC_CHECK_SEC === 600, 'mic check for the first 10 minutes');
+  });
+
+  await test('night screen: the mark, the bar and the drift stay in bounds', () => {
+    ok(needDb(null) === -50, 'no room level yet: the plain mark');
+    ok(needDb(-84) < -50, 'a quiet room is boosted, so the mark sits lower');
+    ok(barPos(-120) === '0%' && barPos(0) === '100%' && barPos(-60) === '50%', 'bar from -100 to -20 dB');
+    const lo = driftStep(() => 0), hi = driftStep(() => 0.9999);
+    ok(lo.x === -10 && lo.y === 0 && hi.x === 10 && hi.y === 16, 'up to 10 px either side, 0 to 16 px down');
+  });
+
+  await test('recorder: a pause reports how long it has lasted and why', () => {
+    const r = new Recorder({});
+    r.startWall = Date.now() - 600000;
+    r.gapOpen = null;
+    let st = r.stats();
+    ok(st.gapOpen === false && st.gapSec === 0 && st.gapReason === null, 'no pause');
+    r.gapOpen = { start: Date.now() - 125000, reason: 'mic muted' };
+    st = r.stats();
+    ok(st.gapOpen === true && Math.abs(st.gapSec - 125) <= 1 && st.gapReason === 'mic muted', 'paused about 2 minutes, mic muted');
   });
 
   await test('import: an end time equal to the start falls back to the monitoring time, not 24 hours', () => {

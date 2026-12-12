@@ -145,19 +145,48 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 #tabs .ic { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 #tabs a[aria-current=page] { color: var(--text); font-weight: 600; }
 
-/* the dark night screen */
-#dark { position: fixed; inset: 0; z-index: 100; background: #000; color: #4a4a4a; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; user-select: none; -webkit-user-select: none; }
+/* the dark night screen (0.1.23): warm greys for dark-adapted eyes, the clock in one place in every state, controls at the bottom */
+#dark {
+  --n-clock: #a39078; --n-text: #8f7f6a; --n-text-2: #6e6253; --n-line: #4a4036; --n-track: #1c1814;
+  --n-warn: #c99a3a; --n-warn-dim: #6b4a10; --n-hold: #5c2324; --n-hold-line: #a84849;
+  position: fixed; inset: 0; z-index: 100; background: #000; color: var(--n-text); display: flex; flex-direction: column; align-items: center; overflow-y: auto;
+  padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+  user-select: none; -webkit-user-select: none;
+}
 #dark[hidden] { display: none; }
-#dark-clock { font-size: 3rem; font-weight: 200; color: #2a2a2a; font-variant-numeric: tabular-nums; }
-#dark-status { font-size: 0.85rem; color: #333; margin-top: 8px; text-align: center; }
-#dark.show #dark-clock { color: #888; }
-#dark.show #dark-status { color: #777; }
-#dark-controls { margin-top: 32px; width: 100%; max-width: 360px; text-align: center; }
-#dark-live { color: #888; font-size: 0.9rem; margin-bottom: 16px; line-height: 1.6; }
-#stop-btn { width: 100%; min-height: 72px; border-radius: 18px; background: #1a1a1a; border: 1px solid #444; color: #ccc; font-size: 1.1rem; position: relative; overflow: hidden; }
-#stop-btn.holding { border-color: var(--danger); color: #fff; }
-#dark .hint { color: #8a8a8a; }
-#dark .alert { color: #c9a64a; }
+#dark-top { margin-top: 18vh; width: 100%; text-align: center; }
+#dark-clock { font-size: 4rem; line-height: 1; font-weight: 300; color: #2e2823; font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
+#dark-status { font-size: 1rem; color: #3b332b; margin-top: 12px; font-variant-numeric: tabular-nums; }
+#dark.show #dark-clock { color: var(--n-clock); }
+#dark.show #dark-status { color: var(--n-text); }
+/* a problem in the dim state: the one line changes its words, its colour and its shape (a ring), with no flashing */
+#dark.problem #dark-status { color: var(--n-warn-dim); }
+#dark.problem #dark-status::before { content: ""; display: inline-block; width: 9px; height: 9px; border: 2px solid currentColor; border-radius: 50%; margin-right: 8px; }
+#dark.show.problem #dark-status { color: var(--n-warn); }
+#dark-alert { margin: 18px auto 0; max-width: 330px; padding: 12px 14px; border: 1px solid #5a4416; border-radius: 12px; color: var(--n-warn); font-size: 0.95rem; line-height: 1.4; text-align: left; }
+#dark-alert > div + div { margin-top: 10px; }
+@media (max-height: 720px) { #dark-top { margin-top: 6vh; } #dark-alert { margin-top: 12px; } #dark-controls { padding-top: 16px; } } /* small phones: room for two alerts, Details and the button */
+#dark-alert b { display: block; font-weight: 600; margin-bottom: 2px; }
+#dark-alert span { color: #9a7a35; }
+#dark-controls { margin-top: auto; width: 100%; max-width: 360px; text-align: center; padding: 24px 0 22px; }
+#dark-live { font-size: 0.95rem; line-height: 1.5; margin-bottom: 22px; }
+#dark .live-label { font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--n-text-2); margin-bottom: 10px; }
+#dark .live-sub { color: var(--n-text-2); font-size: 0.85rem; }
+#dark .diag { margin-top: 12px; font-size: 0.8rem; color: var(--n-text-2); }
+#dark .diag summary { display: inline-block; list-style: none; cursor: pointer; padding: 12px 18px; min-height: 44px; }
+#dark .diag summary::-webkit-details-marker { display: none; }
+#dark .diag summary::after { content: " ›"; }
+#dark .diag[open] summary::after { content: " ‹"; }
+#dark .diag div { font-variant-numeric: tabular-nums; line-height: 1.6; }
+/* the hint sits above the button, so a holding thumb doesn't cover it */
+#dark .hint { color: var(--n-text-2); font-size: 0.85rem; margin: 0 0 12px; line-height: 1.4; }
+#stop-btn { position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center; width: 100%; min-height: 72px; border-radius: 18px; background: transparent; border: 1px solid var(--n-line); color: #b3a089; font-size: 1.1rem; padding: 0; }
+#stop-btn .prog { position: absolute; inset: 0; background: var(--n-hold); transform: scaleX(0); transform-origin: left center; transition: transform 0.15s; }
+#stop-btn .lbl { position: relative; }
+#stop-btn.holding { border-color: var(--n-hold-line); color: #ecd9c2; }
+#stop-btn.holding .prog { transform: scaleX(1); transition: transform 2s linear; }
+#stop-btn.saving, #stop-btn.saving:disabled { border-color: var(--n-line); color: var(--n-text); opacity: 1; }
+#stop-btn.saving .prog { transform: scaleX(1); background: #231e19; transition: none; }
 
 #toast { position: fixed; left: 16px; right: 16px; bottom: calc(var(--tab-h) + 16px + env(safe-area-inset-bottom)); background: #2a2a2a; border: 1px solid #444; border-radius: 12px; padding: 12px 14px; z-index: 200; max-width: 600px; margin: 0 auto; }
 audio { width: 100%; height: 44px; }
@@ -175,11 +204,10 @@ audio { width: 100%; height: 44px; }
 .note { color: var(--text-2); }
 .warn-line { color: var(--warn); font-size: 0.9rem; margin: 12px 0 0; }
 .warn-line::before { content: "⚠ "; }
-#dark .level { position: relative; height: 10px; background: #1a1a1a; border-radius: 5px; margin: 0 0 6px; }
-#dark .level .fill { position: absolute; left: 0; top: 0; bottom: 0; background: #555; border-radius: 5px; }
-#dark .level .room { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: #8a8a8a; }
-#dark .level .need { position: absolute; top: -5px; bottom: -5px; width: 3px; margin-left: -1px; background: #3d7cc9; }
-#dark .level-key { font-size: 0.75rem; color: #6a6a6a; margin-bottom: 8px; }
+#dark .level { position: relative; height: 8px; background: var(--n-track); border-radius: 4px; margin: 0 0 10px; }
+#dark .level .fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--n-text-2); border-radius: 4px; }
+#dark .level .need { position: absolute; top: -5px; bottom: -5px; width: 2px; margin-left: -1px; background: var(--n-clock); border-radius: 1px; }
+#dark .level.ok .fill { background: var(--n-clock); }
 .meter { height: 6px; background: #222; border-radius: 3px; overflow: hidden; }
 .meter i { display: block; height: 100%; background: #555; width: 0; }
 

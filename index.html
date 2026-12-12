@@ -29,12 +29,15 @@
   <a href="#settings" data-tab="settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="7" cy="17" r="2"/></svg><span>Settings</span></a>
 </nav>
 <div id="dark" hidden>
-  <div id="dark-clock"></div>
-  <div id="dark-status"></div>
+  <div id="dark-top">
+    <div id="dark-clock"></div>
+    <div id="dark-status"></div>
+    <div id="dark-alert" role="alert" hidden></div>
+  </div>
   <div id="dark-controls" hidden>
     <div id="dark-live"></div>
-    <button id="stop-btn" type="button">Hold to stop</button>
-    <p class="hint">Hold the button for 2 seconds. Tap anywhere else to darken.</p>
+    <p class="hint" id="dark-hint">Hold for 2 seconds · tap anywhere else to darken</p>
+    <button id="stop-btn" type="button"><i class="prog"></i><span class="lbl">Hold to stop</span></button>
   </div>
 </div>
 <div id="toast" role="status" aria-live="polite" hidden></div>
