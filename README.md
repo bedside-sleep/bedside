@@ -2,6 +2,8 @@
 
 Snore tracking that stays on your phone. A small web app: add it to your Home Screen, leave it open by the bed, and in the morning see how much you snored, when, and how loud, with short clips of the loudest moments.
 
+**Open it:** <https://bedside-sleep.github.io/bedside/>
+
 **Privacy is the point.** No account, no server, no analytics, no ads. Everything is stored on the device (IndexedDB). The page's Content Security Policy only lets it load and fetch from its own site, so the app has no way to send recordings or results to anyone else. (A policy set in the page can't block everything a browser can do, such as following a link, but nothing in bedside sends data, and outside scripts can't be loaded into it.)
 
 ## How it works
@@ -35,7 +37,7 @@ Snore tracking that stays on your phone. A small web app: add it to your Home Sc
 2. At bedtime: phone plugged in, by the bed; Sleep Focus on; tap **Start night**. The screen goes black but stays on (Screen Wake Lock, iOS 16.4+ in Safari and iOS 18.4+ for Home Screen apps).
 3. **Don't lock the phone.** iOS mutes a web page's microphone when the page is hidden. bedside marks any such gap and doesn't count it.
 4. In the morning, tap the screen and **hold "Hold to stop"** for 2 seconds.
-5. Your nights live only on the phone, and deleting bedside from the Home Screen can delete them. Now and then, Settings → **Back up now** opens the share menu: save the file somewhere off the phone (Files → a cloud drive, AirDrop to a Mac…). Tonight and Settings show the date of the last backup, how many days ago it was and how many nights have been added since. Restore a backup in Settings on any device to see your nights there.
+5. Your nights live only on the phone, and deleting bedside from the Home Screen can delete them. Now and then, Settings → **Back up now** opens the share menu: save the file somewhere off the phone (Files → a cloud drive, AirDrop to a Mac…). Tonight and Settings show the date of the last backup, how many days ago it was and how many nights have been added since. Restore a backup in Settings on any device to see your nights there. A backup holds your nights, settings and each night's moment-by-moment scores, but not the audio clips.
 
 ## Limits
 
@@ -49,6 +51,6 @@ No build step. Serve the folder over HTTP (`python -m http.server`) and open `in
 
 `tools/check_release.py` runs before every commit that is published: it refuses personal data, audio or data files, outside addresses in the app, and a missing or loosened security policy.
 
-**Hosting note.** Browsers treat every GitHub Pages site under one account (`<user>.github.io/...`) as a single site: they share storage, service workers and the microphone permission. Host bedside on an account or custom domain that serves nothing else, or any other page there could read its data.
+**Hosting note.** Browsers treat every GitHub Pages site under one account (`<user>.github.io/...`) as a single site: they share storage, service workers and the microphone permission. Host bedside on an account, organization or custom domain that serves nothing else, or any other page there could read its data. That's why this copy lives in its own organization, `bedside-sleep`.
 
 Third-party code and model: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
