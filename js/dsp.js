@@ -137,8 +137,10 @@ export function encodeWav(samples, rate = TARGET_RATE) {
 }
 
 /**
- * The outline of a 16-bit mono WAV (as encodeWav writes): the peak level in each of `bars` equal slices, scaled so the
- * loudest slice is 1. Returns { peaks: Float32Array, sec } or null when the file isn't a WAV it can read.
+ * The outline of a 16-bit mono WAV (as encodeWav writes), in `bars` equal slices, all scaled so the loudest sample is 1:
+ * peaks (the loudest sample either way), hi and lo (the highest and lowest sample, so the wave keeps its real shape)
+ * and rms (the average level, the dense core of the wave). Returns { peaks, hi, lo, rms, sec } (Float32Arrays) or null
+ * when the file isn't a WAV it can read.
  */
 export function wavPeaks(buf, bars = 100) {
   if (!buf || buf.byteLength < 44) return null;
@@ -154,16 +156,25 @@ export function wavPeaks(buf, bars = 100) {
   }
   if (data < 0 || bits !== 16 || chans !== 1 || !rate) return null;
   const n = Math.floor(len / 2);
-  const peaks = new Float32Array(bars);
+  const peaks = new Float32Array(bars), hi = new Float32Array(bars), lo = new Float32Array(bars), rms = new Float32Array(bars);
+  const count = new Uint32Array(bars);
   for (let i = 0; i < n; i++) {
     const b = Math.min(bars - 1, Math.floor((i / n) * bars));
-    const a = Math.abs(v.getInt16(data + i * 2, true)) / 32768;
+    const s = v.getInt16(data + i * 2, true) / 32768;
+    const a = Math.abs(s);
     if (a > peaks[b]) peaks[b] = a;
+    if (s > hi[b]) hi[b] = s;
+    if (s < lo[b]) lo[b] = s;
+    rms[b] += s * s;
+    count[b]++;
   }
   let top = 0;
   for (const p of peaks) if (p > top) top = p;
-  if (top > 0) for (let i = 0; i < bars; i++) peaks[i] /= top;
-  return { peaks, sec: n / rate };
+  for (let i = 0; i < bars; i++) {
+    rms[i] = count[i] ? Math.sqrt(rms[i] / count[i]) : 0;
+    if (top > 0) { peaks[i] /= top; hi[i] /= top; lo[i] /= top; rms[i] /= top; }
+  }
+  return { peaks, hi, lo, rms, sec: n / rate };
 }
 
 /**

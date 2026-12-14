@@ -348,6 +348,10 @@ async function unit() {
     ok(top === 60 || top === 61, 'loudest bar at 6 s, got ' + top);
     near(Math.max(...p.peaks), 1, 1e-6, 'scaled so the loudest is 1');
     ok(p.peaks[10] < 0.05, 'quiet part stays low');
+    ok(p.hi.length === 100 && p.lo.length === 100 && p.rms.length === 100, 'outline and core for every slice');
+    ok(p.hi[60] > 0.9 && p.lo[60] < -0.9, `the burst reaches both ways (${p.hi[60].toFixed(2)}, ${p.lo[60].toFixed(2)})`);
+    near(p.rms[60], Math.SQRT1_2, 0.05, 'the core of a steady tone is its peak over √2');
+    ok(p.rms[60] < p.hi[60] && p.rms[10] < 0.05, 'the core sits inside the outline; quiet stays low');
     ok(wavPeaks(new ArrayBuffer(10)) === null, 'too short: null');
     ok(wavPeaks(new TextEncoder().encode('RIFF\0\0\0\0WAVEjunk'.padEnd(60, ' ')).buffer) === null, 'no data chunk: null');
   });

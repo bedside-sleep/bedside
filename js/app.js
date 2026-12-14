@@ -17,7 +17,7 @@ import { nightProblems, needDb, barPos, driftStep, MIC_CHECK_SEC } from './dark.
 import { watchViewport } from './viewport.js';
 import { sleepBand, bandRanges, bandLegend, bandCounts, BANDS, BAND_NAMES, BAND_COLORS, GOAL_DEFAULT, goalOf, longFrom, hoursText, snoreStep, SNORE_RANGES } from './bands.js';
 
-export const VERSION = '0.1.25';
+export const VERSION = '0.1.26';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -848,7 +848,7 @@ async function renderNight(id) {
     player.onState((i, on) => { if (pic) pic.playing(i, on); });
     // the sound picture when the frame log is there to replay; the per-minute bars for nights from before 0.1.2
     const draw = (rec, overrides = {}) => {
-      const tr = soundTrace(n, log, 170, overrides);
+      const tr = soundTrace(n, log, 316, overrides); // one column per unit of the chart's plot width: about 80 s each in a 7-hour night
       if (tr) {
         pic = soundChart(chart, tr, { clips, counts: rec, onClip: (i) => player.toggle(i) });
         player.classify((t) => classAt(tr, t));
@@ -1153,8 +1153,8 @@ function clipPlayer(clips, first = 5) {
     };
     btn.addEventListener('click', () => (audio.paused ? it.start() : audio.pause()));
     c.audio.arrayBuffer().then((buf) => {
-      const p = wavPeaks(buf, 90);
-      if (p) it.wave = clipWave(wave, p.peaks, { onSeek: (f) => it.start(f) });
+      const p = wavPeaks(buf, 400); // about 40 points a second of sound
+      if (p) it.wave = clipWave(wave, p, { onSeek: (f) => it.start(f) });
     }).catch(() => {});
     return it;
   });

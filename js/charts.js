@@ -280,7 +280,7 @@ export function soundChart(container, trace, opts = {}) {
   }
   text(svg, L - 5, Y(0) + 4, 'room', { 'text-anchor': 'end' });
   text(svg, L - 5, T - 8, 'dB', { 'text-anchor': 'end' });
-  const w = Math.max(0.6, bw - (bw > 2.5 ? 0.8 : 0));
+  const w = bw > 2.5 ? bw - 0.8 : bw + 0.3; // narrow columns overlap a hair, so no seams show inside a solid stretch
   let loudest = -1;
   trace.cols.forEach((c, i) => {
     const x = L + i * bw;
@@ -386,20 +386,32 @@ let waveSeq = 0;
  * A clip's sound wave: peaks (0–1, from wavPeaks in dsp.js) as bars mirrored around the middle; the played part
  * white, with a line at the play position. Tap or drag to seek: opts.onSeek(fraction). Returns { progress(fraction) }.
  */
-export function clipWave(container, peaks, opts = {}) {
+/**
+ * A clip's sound wave, as an audio editor draws it: the outline (each slice's highest and lowest sample, faint) around
+ * a dense core (the average level). w: wavPeaks() output; one point per slice, so 400 slices is about 40 a second.
+ */
+export function clipWave(container, w, opts = {}) {
   container.replaceChildren();
-  const W = 240, H = 40, n = peaks.length, bw = W / n, id = 'wv' + ++waveSeq;
+  const n = w.hi.length, W = n, H = 48, mid = H / 2, A = mid - 1, id = 'wv' + ++waveSeq;
   const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' }, container);
   const cut = el('rect', { x: 0, y: 0, width: 0, height: H }, el('clipPath', { id }, el('defs', {}, svg)));
-  const bars = (parent, color) => {
-    for (let i = 0; i < n; i++) {
-      const hgt = Math.max(1.5, peaks[i] * (H - 4));
-      el('rect', { x: i * bw + 0.4, y: (H - hgt) / 2, width: Math.max(0.8, bw - 0.9), height: hgt, rx: 0.8, fill: color }, parent);
-    }
+  // a closed shape: along the top edge left to right, back along the bottom edge; never thinner than a hairline
+  const shape = (top, bottom) => {
+    let d = '';
+    for (let i = 0; i < n; i++) d += (i ? 'L' : 'M') + (i + 0.5).toFixed(1) + ' ' + Math.min(mid - 0.4, mid - top(i) * A).toFixed(2);
+    for (let i = n - 1; i >= 0; i--) d += 'L' + (i + 0.5).toFixed(1) + ' ' + Math.max(mid + 0.4, mid - bottom(i) * A).toFixed(2);
+    return d + 'Z';
   };
-  bars(svg, COLORS.wave);
-  bars(el('g', { 'clip-path': `url(#${id})` }, svg), COLORS.played);
-  const pos = el('rect', { x: 0, y: 0, width: 1.5, height: H, fill: COLORS.played, visibility: 'hidden' }, svg);
+  const outline = shape((i) => w.hi[i], (i) => w.lo[i]);
+  const core = shape((i) => w.rms[i], (i) => -w.rms[i]);
+  const draw = (parent, color) => {
+    el('path', { d: outline, fill: color, 'fill-opacity': 0.5 }, parent);
+    el('path', { d: core, fill: color }, parent);
+  };
+  draw(svg, COLORS.wave);
+  draw(el('g', { 'clip-path': `url(#${id})` }, svg), COLORS.played);
+  const PW = W / 160; // the playhead: as wide as before (1.5 of 240), whatever the slice count
+  const pos = el('rect', { x: 0, y: 0, width: PW, height: H, fill: COLORS.played, visibility: 'hidden' }, svg);
   const seek = (e) => {
     const box = svg.getBoundingClientRect();
     if (opts.onSeek && box.width) opts.onSeek(Math.min(1, Math.max(0, (e.clientX - box.left) / box.width)));
@@ -409,7 +421,7 @@ export function clipWave(container, peaks, opts = {}) {
     progress(f) {
       const x = Math.max(0, Math.min(1, f || 0)) * W;
       cut.setAttribute('width', String(x));
-      pos.setAttribute('x', String(Math.min(W - 1.5, x)));
+      pos.setAttribute('x', String(Math.min(W - PW, x)));
       show(pos, x > 0);
     },
   };
