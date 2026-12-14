@@ -14,11 +14,11 @@ import {
 import { DEFAULTS, rescore, soundTrace } from './night.js';
 import { diagnose } from './diagnose.js';
 import { wavPeaks } from './dsp.js';
-import { nightProblems, needDb, barPos, driftStep, MIC_CHECK_SEC } from './dark.js';
+import { nightProblems, needDb, barPos, driftStep, canStartAgain, trailLines, MIC_CHECK_SEC } from './dark.js';
 import { watchViewport } from './viewport.js';
 import { sleepBand, bandRanges, bandLegend, bandCounts, BANDS, BAND_NAMES, BAND_COLORS, GOAL_DEFAULT, goalOf, longFrom, hoursText, snoreStep, SNORE_RANGES } from './bands.js';
 
-export const VERSION = '0.1.27';
+export const VERSION = '0.1.28';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -470,10 +470,12 @@ function updateDark(st) {
 
   // what's wrong, then what to do: directly under the status, before anything else
   const alert = document.getElementById('dark-alert');
-  const key = problems.map((p) => p.head + p.tip).join('|');
+  const again = canStartAgain(st);
+  const key = problems.map((p) => p.head + p.tip).join('|') + (again ? '|again' : '');
   if (key !== alertKey) {
     alertKey = key;
-    alert.replaceChildren(...problems.map((p) => h('div', {}, h('b', { text: p.head }), h('span', { text: p.tip }))));
+    alert.replaceChildren(...problems.map((p) => h('div', {}, h('b', { text: p.head }), h('span', { text: p.tip }))),
+      again ? h('button', { type: 'button', class: 'small again', text: 'Start again', onclick: () => { if (app.recorder) app.recorder.heal(true); } }) : null);
   }
   alert.hidden = !problems.length;
 
@@ -496,6 +498,8 @@ function updateDark(st) {
   set(L.d1, `Level ${st.level} dB · room ${st.floor ?? '–'} dB` + (st.boostDb ? ` · boost +${st.boostDb} dB` : ''));
   set(L.d2, `Hearing: ${st.top || '…'}`);
   set(L.d3, `Checked ${st.analysedFrames} · skipped as quiet ${st.skippedFrames} · pauses ${st.gaps}`);
+  const tl = trailLines(st.trail);
+  set(L.d4, tl.length ? 'What happened to the sound:\n' + tl.join('\n') : '');
 }
 
 /** In the dim state only, move the clock and status a few pixels once a minute, so the same pixels aren't lit all night. */
@@ -525,11 +529,11 @@ function setupDark() {
     need: h('i', { class: 'need' }),
     line: h('div'),
     sub: h('div', { class: 'live-sub' }),
-    d1: h('div'), d2: h('div'), d3: h('div'),
+    d1: h('div'), d2: h('div'), d3: h('div'), d4: h('div', { class: 'trail' }),
   };
   L.bar = h('div', { class: 'level', role: 'img' }, L.fill, L.need);
   L.meter = h('div', {}, L.label, L.bar, L.line, L.sub);
-  L.details = h('details', { class: 'diag' }, h('summary', { text: 'Details' }), L.d1, L.d2, L.d3);
+  L.details = h('details', { class: 'diag' }, h('summary', { text: 'Details' }), L.d1, L.d2, L.d3, L.d4);
   live.replaceChildren(L.meter, L.details);
   app.darkLive = L;
 
@@ -554,7 +558,7 @@ function setupDark() {
   // any key brings the controls up, so the night can be stopped without a touch screen
   document.addEventListener('keydown', () => { if (!d.hidden && controls.hidden) { reveal(true); btn.focus({ preventScroll: true }); } });
   d.addEventListener('click', (e) => {
-    if (darkStopping || e.target.closest('#stop-btn, details')) return;
+    if (darkStopping || e.target.closest('#stop-btn, details, .again')) return;
     reveal(controls.hidden);
   });
   let holdTimer = null;

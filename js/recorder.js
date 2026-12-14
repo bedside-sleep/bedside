@@ -34,6 +34,16 @@ export class Recorder extends EventTarget {
     this.testBuffer = testBuffer; // an AudioBuffer to play instead of the mic (automated tests)
     this.state = 'idle';
     this.live = { level: -120, floor: null, boostDb: 0, top: '', analysedFrames: 0, skippedFrames: 0, gaps: 0, wakeLock: false };
+    this.trail = []; // the last few things that happened to the sound: [{ t, what }], newest last (shown under Details)
+    this.afterInterruption = false; // the phone took the sound and has since let the audio go again
+  }
+
+  /** Adds a line to the trail, unless it repeats the last one. */
+  note(what) {
+    const last = this.trail[this.trail.length - 1];
+    if (last && last.what === what) return;
+    this.trail.push({ t: Date.now(), what });
+    if (this.trail.length > 10) this.trail.shift();
   }
 
   emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
@@ -73,6 +83,9 @@ export class Recorder extends EventTarget {
     this.failSince = null; // wall time of the first of them
     this.lastRebuild = 0;
     this.lastHeal = 0;
+    this.prevCtxState = this.ctx.state;
+    this.trail = [];
+    this.note('recording');
     this.lastChunkWall = Date.now();
     this.zeroSince = null;
     this.gapOpen = null; // {start, reason}
@@ -99,9 +112,7 @@ export class Recorder extends EventTarget {
     this.node.connect(mute).connect(this.ctx.destination);
     this.mute = mute;
 
-    this.ctx.onstatechange = () => {
-      if (this.state === 'running' && this.ctx.state !== 'running') this.openGap('audio ' + this.ctx.state);
-    };
+    this.ctx.onstatechange = () => this.ctxStateChanged();
     this.onVis = () => this.visibilityChanged();
     document.addEventListener('visibilitychange', this.onVis);
     this.timer = setInterval(() => this.tick(), 1000);
@@ -115,14 +126,28 @@ export class Recorder extends EventTarget {
     this.src = this.ctx.createMediaStreamSource(this.stream);
     this.src.connect(this.node);
     const track = this.stream.getAudioTracks()[0];
-    track.onmute = () => this.openGap('mic muted');
-    track.onended = () => this.openGap('mic stopped');
+    track.onmute = () => { this.note('mic muted by the phone'); this.openGap('mic muted'); };
+    track.onunmute = () => { this.note('mic back'); this.afterInterruption = false; };
+    track.onended = () => { this.note('mic switched off'); this.openGap('mic stopped'); };
+  }
+
+  /**
+   * The audio context changed state. 'interrupted' is iOS taking the sound (an alarm, a call, Siri); when it leaves
+   * that state the phone is done with it, and bedside may take it back.
+   */
+  ctxStateChanged() {
+    const now = this.ctx.state;
+    this.note('sound ' + now);
+    if (this.state === 'running' && now !== 'running') this.openGap('audio ' + now);
+    if (this.prevCtxState === 'interrupted' && now !== 'interrupted') { this.afterInterruption = true; if (this.state === 'running') this.heal(); }
+    this.prevCtxState = now;
   }
 
   /** The microphone track ended (a call, another app, a route change): ask for it again. No prompt once allowed. */
   async restartMic() {
     if (this.restartingMic) return;
     this.restartingMic = true;
+    this.note('asking for the mic again');
     try {
       const stream = await navigator.mediaDevices.getUserMedia(MIC);
       if (this.state !== 'running') { stream.getTracks().forEach((t) => t.stop()); return; }
@@ -130,6 +155,8 @@ export class Recorder extends EventTarget {
       this.stream.getTracks().forEach((t) => t.stop());
       this.stream = stream;
       this.attachMic();
+      this.afterInterruption = false; // a fresh mic
+      this.note('mic on again');
     } catch { /* still unavailable: tick() tries again */ } finally {
       this.restartingMic = false;
     }
@@ -163,9 +190,11 @@ export class Recorder extends EventTarget {
   visibilityChanged() {
     if (this.state !== 'running') return;
     if (document.visibilityState === 'hidden') {
+      this.note('bedside off screen');
       this.openGap('screen hidden');
       this.checkpoint(); // iOS may close a hidden page; save what we have now
     } else {
+      this.note('bedside back on screen');
       this.lastHeal = Date.now();
       this.heal();
     }
@@ -173,18 +202,37 @@ export class Recorder extends EventTarget {
 
   /**
    * Get back whatever the phone took away: the wake lock (released whenever the page is hidden, and at low battery),
-   * the audio context (iOS "interrupted" after a call, Siri or an alarm) and the microphone track.
-   * None of these needs a tap once the night has started.
+   * the audio context and the microphone track. None of these needs a tap once the night has started.
+   * While the phone itself holds the sound (soundTaken: an alarm ringing, a call, Siri), bedside waits for the phone
+   * to let it go: taking it back cut off a ringing alarm on 12/14 (rang twice, then silent). byTap: the person tapped
+   * Start again, so it's taken back now.
    */
-  heal() {
+  heal(byTap = false) {
     if (!this.live.wakeLock) this.requestWakeLock();
-    if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
-    if (this.micEnded()) this.restartMic();
+    if (!byTap && this.soundTaken()) { this.note('waiting for the phone to let go'); return; }
+    if (this.ctx.state !== 'running') { this.note(byTap ? 'starting again (tap)' : 'starting the sound again'); this.ctx.resume().catch(() => {}); }
+    if (this.micEnded() || this.micMuted()) this.restartMic();
   }
 
+  /**
+   * The phone has the sound: the audio context is interrupted, or the mic is muted while the audio runs on and no
+   * interruption has ended since (then nothing says the phone is done with it: a muted mic waits for the phone or a tap).
+   */
+  soundTaken() {
+    if (this.ctx.state === 'interrupted') return true;
+    return this.micMuted() && !this.afterInterruption;
+  }
+
+  micTrack() { return this.stream ? this.stream.getAudioTracks()[0] : null; }
+
   micEnded() {
-    const track = this.stream && this.stream.getAudioTracks()[0];
+    const track = this.micTrack();
     return !!track && track.readyState === 'ended';
+  }
+
+  micMuted() {
+    const track = this.micTrack();
+    return !!track && track.readyState !== 'ended' && track.muted === true;
   }
 
   /** Begin analysis again on fresh audio (after a gap or a change of sample rate). */
@@ -196,6 +244,7 @@ export class Recorder extends EventTarget {
 
   openGap(reason, start = this.lastChunkWall) {
     if (!this.gapOpen) {
+      this.note('paused: ' + reason);
       this.gapOpen = { start, reason };
       this.live.gaps++;
       this.emit('gap', { reason });
@@ -204,6 +253,7 @@ export class Recorder extends EventTarget {
 
   closeGap(atWall) {
     if (!this.gapOpen) return;
+    this.note('recording again');
     if (atWall - this.gapOpen.start >= 1000) this.agg.addGap(this.gapOpen.start, atWall, this.gapOpen.reason);
     else this.live.gaps = Math.max(0, this.live.gaps - 1); // audio never actually stopped (e.g. hidden but still hearing)
     this.gapOpen = null;
@@ -215,7 +265,7 @@ export class Recorder extends EventTarget {
     const now = Date.now();
     const visible = document.visibilityState !== 'hidden';
     if (now - this.lastChunkWall > STALL_MS) this.openGap(visible ? 'audio stalled' : 'screen hidden');
-    const lost = (!this.live.wakeLock && 'wakeLock' in navigator) || this.ctx.state !== 'running' || this.micEnded();
+    const lost = (!this.live.wakeLock && 'wakeLock' in navigator) || this.ctx.state !== 'running' || this.micEnded() || this.micMuted();
     if (visible && lost && now - this.lastHeal >= HEAL_MS) { this.lastHeal = now; this.heal(); }
     this.emit('tick', this.stats());
   }
@@ -376,7 +426,8 @@ export class Recorder extends EventTarget {
   stats() {
     const s = this.agg ? this.agg.summary(Date.now()) : null;
     return { ...this.live, elapsedSec: this.startWall ? Math.round((Date.now() - this.startWall) / 1000) : 0, summary: s, gapOpen: !!this.gapOpen,
-      gapSec: this.gapOpen ? Math.max(0, Math.round((Date.now() - this.gapOpen.start) / 1000)) : 0, gapReason: this.gapOpen ? this.gapOpen.reason : null };
+      gapSec: this.gapOpen ? Math.max(0, Math.round((Date.now() - this.gapOpen.start) / 1000)) : 0, gapReason: this.gapOpen ? this.gapOpen.reason : null,
+      trail: this.trail.slice() };
   }
 
   async stop() {

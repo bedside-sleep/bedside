@@ -15,7 +15,7 @@ import {
 import { sleepBand, goalOf, longFrom, bandRanges, bandLegend, bandCounts, snoreStep, hoursText, BAND_COLORS } from '../js/bands.js';
 import { ring, weekBars, spark, diaryChart, clockChart, weekCountChart } from '../js/charts.js';
 import { viewportStuck, nudgeBlocked } from '../js/viewport.js';
-import { nightProblems, gapWords, needDb, barPos, driftStep, MIC_CHECK_SEC } from '../js/dark.js';
+import { nightProblems, gapWords, needDb, barPos, driftStep, canStartAgain, trailLines, MIC_CHECK_SEC } from '../js/dark.js';
 import { Recorder } from '../js/recorder.js';
 
 const out = document.getElementById('out');
@@ -720,6 +720,38 @@ async function unit() {
     r.gapOpen = { start: Date.now() - 125000, reason: 'mic muted' };
     st = r.stats();
     ok(st.gapOpen === true && Math.abs(st.gapSec - 125) <= 1 && st.gapReason === 'mic muted', 'paused about 2 minutes, mic muted');
+  });
+
+  await test('recorder: waits while the phone holds the sound (an alarm), takes it back after, or on a tap', () => {
+    // 12/14: with bedside recording, a Clock alarm rang twice and went silent. bedside must not take the sound back mid-alarm.
+    const r = new Recorder({});
+    let resumes = 0, mics = 0;
+    const track = { muted: false, readyState: 'live' };
+    r.ctx = { state: 'running', resume: () => { resumes++; return Promise.resolve(); } };
+    r.stream = { getAudioTracks: () => [track] };
+    r.live.wakeLock = true;
+    r.restartMic = () => { mics++; };
+    r.openGap = () => {}; // bookkeeping, not under test here
+    r.state = 'running';
+    r.prevCtxState = 'running';
+    // the alarm: iOS interrupts the audio and mutes the mic
+    track.muted = true; r.ctx.state = 'interrupted'; r.ctxStateChanged();
+    r.heal(); r.heal();
+    ok(resumes === 0 && mics === 0, 'nothing taken back while the alarm rings');
+    // the mic muted while the audio runs on, and no interruption over: still waits
+    r.ctx.state = 'running'; r.prevCtxState = 'running'; r.afterInterruption = false;
+    r.heal();
+    ok(resumes === 0 && mics === 0, 'a muted mic waits for the phone');
+    // the alarm is over: the audio leaves 'interrupted' by itself, and bedside takes the sound and the mic back
+    r.prevCtxState = 'interrupted'; r.ctx.state = 'suspended'; r.ctxStateChanged();
+    ok(resumes === 1 && mics === 1, `after the interruption: taken back (${resumes}, ${mics})`);
+    // Start again takes it back at once, even while the phone holds it
+    r.ctx.state = 'interrupted'; r.afterInterruption = false;
+    r.heal(true);
+    ok(resumes === 2 && mics === 2, 'Start again');
+    ok(r.trail.some((e) => e.what === 'waiting for the phone to let go') && r.trail.every((e, i) => !i || e.what !== r.trail[i - 1].what), 'the trail notes the wait once: ' + r.trail.map((e) => e.what).join(' / '));
+    ok(canStartAgain({ gapOpen: true, gapReason: 'mic muted' }) && !canStartAgain({ gapOpen: true, gapReason: 'screen hidden' }) && !canStartAgain({ gapOpen: false }), 'when Start again shows');
+    ok(trailLines([{ t: new Date(2026, 11, 14, 7, 0, 1).getTime(), what: 'sound interrupted' }])[0] === '07:00:01 sound interrupted', 'trail lines');
   });
 
   await test('import: an end time equal to the start falls back to the monitoring time, not 24 hours', () => {
