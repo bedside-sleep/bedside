@@ -10,10 +10,10 @@ import { rolling, byWeekday, tagComparison, nightOf, headline } from '../js/stat
 import { Detector, HOP, PATCH, windowFor, FRAME_SEC } from '../js/detector.js';
 import {
   bedTimes, inBedSec, timesEdited, dayKeyOf, sleepDays, unionSec, diaryRows, regularity, clockFrom6pm, byWeekdaySleep, weekendSplit,
-  manualId, manualRecord, checkTimes, isSnoreNight, parseKey, tagSleep,
+  manualId, manualRecord, checkTimes, isSnoreNight, parseKey, tagSleep, quantile, timeSpread, bedWakePoints, napPoints, napWeeks, napWeekAverage,
 } from '../js/sleep.js';
 import { sleepBand, goalOf, longFrom, bandRanges, bandLegend, bandCounts, snoreStep, hoursText, BAND_COLORS } from '../js/bands.js';
-import { ring, weekBars, spark, diaryChart } from '../js/charts.js';
+import { ring, weekBars, spark, diaryChart, clockChart, weekCountChart } from '../js/charts.js';
 import { viewportStuck, nudgeBlocked } from '../js/viewport.js';
 import { nightProblems, gapWords, needDb, barPos, driftStep, MIC_CHECK_SEC } from '../js/dark.js';
 import { Recorder } from '../js/recorder.js';
@@ -544,6 +544,63 @@ async function unit() {
     ok(sp.weekend.n === 2 && sp.weekdays.n === 5, 'counts');
     near(sp.weekend.avg, 8.5, 1e-9, 'weekend avg');
     ok(clockFrom6pm(-30) === '17:30' && clockFrom6pm(NaN) === '–', 'clock wraps');
+  });
+
+  await test('bed and wake times: the 8-in-10 band, nap start times and naps a week', () => {
+    near(quantile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 0.1), 1.9, 1e-9, 'q10, as a spreadsheet');
+    near(quantile([10, 1, 5], 0.5), 5, 1e-9, 'median of unsorted numbers');
+    ok(quantile([], 0.5) === null && quantile([NaN], 0.5) === null, 'nothing to go on');
+    let s = timeSpread([700, 690, 720]);
+    ok(s.n === 3 && s.min === 690 && s.max === 720 && s.lo === null && s.hi === null, 'under 5: earliest and latest only ' + JSON.stringify(s));
+    // ten mornings up 05:00 to 05:45 and one odd one at 09:00: the band leaves the odd one out
+    s = timeSpread([660, 665, 670, 675, 680, 685, 690, 695, 700, 705, 900]);
+    ok(s.min === 660 && s.max === 900, 'earliest and latest');
+    near(s.lo, 665, 1e-9, 'band from'); near(s.hi, 705, 1e-9, 'band to: the 09:00 morning left out');
+    // nights of Dec 1 to 6 2026 (Tue to Sun), in bed 22:05 to 22:30, up 05:31 to 05:36, and a nap on Thu Dec 3
+    const recs = [];
+    for (let d = 1; d <= 6; d++) recs.push(rec({ start: T(2026, 12, d, 22, d * 5), end: T(2026, 12, d + 1, 5, 30 + d) }));
+    recs.push(rec({ kind: 'nap', start: T(2026, 12, 3, 13, 40), end: T(2026, 12, 3, 14, 5) }));
+    const days = sleepDays(recs);
+    const pts = bedWakePoints(days);
+    ok(pts.bed.length === 6 && pts.wake.length === 6, 'one each a day; the nap is not a bedtime');
+    ok(clockFrom6pm(pts.bed[0].y) === '22:05' && clockFrom6pm(pts.wake[5].y) === '05:36', `times ${clockFrom6pm(pts.bed[0].y)} ${clockFrom6pm(pts.wake[5].y)}`);
+    ok(pts.wake[0].x === new Date(2026, 11, 2).getTime(), 'a night sits on the day it ended');
+    const r = regularity(days);
+    ok(r.wake.n === 6 && r.wake.min === pts.wake[0].y && r.wake.lo !== null && r.bed.lo !== null, 'regularity carries each band');
+    const np = napPoints([...recs, rec({ kind: 'nap', start: T(2026, 12, 3, 16), end: T(2026, 12, 3, 15) })]);
+    ok(np.length === 1, 'a nap that ends before it starts is left out');
+    ok(np[0].y === 13 * 60 + 40 && np[0].sec === 25 * 60 && np[0].x === new Date(2026, 11, 3).getTime(), 'start by the clock, length, day ' + JSON.stringify(np[0]));
+    // weeks run Monday to Sunday: Nov 30, Dec 7, Dec 14 (nothing recorded), Dec 21 (under way on Wed Dec 23)
+    const all = sleepDays([...recs,
+      rec({ kind: 'nap', start: T(2026, 12, 8, 13), end: T(2026, 12, 8, 13, 20) }),
+      rec({ kind: 'nap', start: T(2026, 12, 9, 14), end: T(2026, 12, 9, 14, 30) }),
+      rec({ kind: 'nap', start: T(2026, 12, 22, 13), end: T(2026, 12, 22, 13, 15) })]);
+    const wk = napWeeks(all, 0, T(2026, 12, 22, 12), T(2026, 12, 23, 9));
+    ok(wk.length === 4 && wk[0].start === new Date(2026, 10, 30).getTime(), 'from the Monday of the first nap\'s week');
+    ok(wk.map((w) => (w.tracked ? w.count : '-')).join() === '1,2,-,1', 'counts, and a week with nothing is a gap: ' + wk.map((w) => (w.tracked ? w.count : '-')).join());
+    ok(wk[3].open && !wk[2].open && !wk[0].open, 'only the week under way is open');
+    const avg = napWeekAverage(wk);
+    ok(avg.n === 2, 'average over finished weeks with records'); near(avg.avg, 1.5, 1e-9, 'naps a week');
+    const cut = napWeeks(all, T(2026, 12, 10, 0), T(2026, 12, 22, 12), T(2026, 12, 23, 9));
+    ok(cut.length === 3 && cut[0].count === 2, 'a range that starts mid-week counts that week whole');
+    ok(napWeeks(sleepDays(recs.filter((x) => x.kind !== 'nap')), 0, T(2026, 12, 7, 12)).length === 0, 'no naps, no weeks');
+    // the charts
+    const box = document.createElement('div');
+    clockChart(box, pts.wake, { label: 'Up', word: 'up', base: 18 * 60, spread: r.wake, legend: true });
+    ok([...box.querySelectorAll('circle')].filter((c) => c.getAttribute('r') === '3.2').length === 6, 'a dot a day');
+    ok(box.querySelector('.readout').textContent.includes('most days 05:32–05:36'), 'the band in the readout: ' + box.querySelector('.readout').textContent);
+    ok(box.querySelector('rect[fill-opacity="0.16"]'), 'the band is drawn');
+    ok(['05:00', '05:30', '06:00', '06:30'].every((c) => [...box.querySelectorAll('text')].some((t) => t.textContent === c)), 'a clock up the side, never zoomed in past an hour');
+    ok(box.querySelector('.legend').textContent.includes('8 days in 10'), 'legend');
+    const one = document.createElement('div');
+    clockChart(one, pts.wake.slice(0, 1), {});
+    ok(one.textContent.includes('two or more days'), 'one day is not a chart');
+    const wb = document.createElement('div');
+    weekCountChart(wb, wk, { summary: ['1.5 naps a week'] });
+    const bars = [...wb.querySelectorAll('path')];
+    ok(bars.length === 3 && bars[2].getAttribute('fill-opacity') === '0.45' && bars[0].getAttribute('fill-opacity') === '1', 'a column a week with naps, the week so far faint');
+    ok([...wb.querySelectorAll('text')].some((t) => t.textContent === '–'), 'a week with nothing recorded shows a dash, not 0');
+    ok(wb.querySelector('.legend').textContent.includes('this week so far'), 'legend for the faint week');
   });
 
   await test('stuck viewport (iOS 26): spotted when offset or short, held back while typing or zoomed', () => {

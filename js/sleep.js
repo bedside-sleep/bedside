@@ -133,21 +133,113 @@ function sd(xs) {
   return Math.sqrt(xs.reduce((a, x) => a + (x - m) ** 2, 0) / (xs.length - 1));
 }
 
+/** The q-th quantile (0..1) of a set of numbers, read between the two nearest (as a spreadsheet's PERCENTILE.INC). */
+export function quantile(xs, q) {
+  const v = xs.filter(Number.isFinite).sort((a, b) => a - b);
+  if (!v.length) return null;
+  const i = (v.length - 1) * q, a = Math.floor(i), b = Math.ceil(i);
+  return v[a] + (v[b] - v[a]) * (i - a);
+}
+
+/** "Most days" needs at least this many: below it only the earliest and latest are given. */
+export const MOST_FROM = 5;
+
 /**
- * Regularity over a set of days (each day's longest night): average bedtime and wake time as minutes after 18:00
- * the evening before, and how far wake time and bedtime spread (standard deviation, minutes).
+ * How a set of clock times spreads (any one unit, e.g. minutes after 18:00): the earliest, the latest, and the band
+ * that holds the middle 8 in 10 (lo, hi: the earliest and latest tenth left out, so one odd night doesn't move it).
  */
-export function regularity(days) {
+export function timeSpread(xs) {
+  const v = xs.filter(Number.isFinite);
+  if (!v.length) return { n: 0, min: null, max: null, lo: null, hi: null };
+  let min = v[0], max = v[0];
+  for (const x of v) { if (x < min) min = x; if (x > max) max = x; }
+  const most = v.length >= MOST_FROM;
+  return { n: v.length, min, max, lo: most ? quantile(v, 0.1) : null, hi: most ? quantile(v, 0.9) : null };
+}
+
+/**
+ * Each day's longest night as a bedtime and a wake time, in minutes after 18:00 the evening before (as the diary):
+ * { bed: [{ x, y }], wake: [{ x, y }] }, x = the day (local midnight, ms).
+ */
+export function bedWakePoints(days) {
   const bed = [], wake = [];
   for (const d of days) {
     const m = mainNight(d);
     if (!m) continue;
     const t = bedTimes(m);
     const w0 = rowStart(d.date);
-    bed.push((t.start - w0) / 60000);
-    wake.push((t.end - w0) / 60000);
+    bed.push({ x: d.date, y: (t.start - w0) / 60000 });
+    wake.push({ x: d.date, y: (t.end - w0) / 60000 });
   }
-  return { n: bed.length, bedMin: mean(bed), wakeMin: mean(wake), bedSd: sd(bed), wakeSd: sd(wake) };
+  return { bed, wake };
+}
+
+/**
+ * Regularity over a set of days (each day's longest night): average bedtime and wake time as minutes after 18:00
+ * the evening before, how far they spread (standard deviation, minutes), and each one's timeSpread (bed, wake).
+ */
+export function regularity(days) {
+  const pts = bedWakePoints(days);
+  const bed = pts.bed.map((p) => p.y), wake = pts.wake.map((p) => p.y);
+  return { n: bed.length, bedMin: mean(bed), wakeMin: mean(wake), bedSd: sd(bed), wakeSd: sd(wake), bed: timeSpread(bed), wake: timeSpread(wake) };
+}
+
+/**
+ * Every nap, oldest first: x = its day (local midnight, ms), y = when it started (minutes after midnight, read off
+ * the clock), sec = how long it lasted, manual = entered by hand.
+ */
+export function napPoints(records) {
+  const out = [];
+  for (const n of records) {
+    if (!isNap(n)) continue;
+    const t = bedTimes(n);
+    if (!(t.end > t.start)) continue;
+    const s = new Date(t.start);
+    out.push({ x: dayOf(n).getTime(), y: s.getHours() * 60 + s.getMinutes() + s.getSeconds() / 60, sec: (t.end - t.start) / 1000, manual: isManual(n), id: n.id });
+  }
+  return out.sort((a, b) => a.x - b.x || a.y - b.y);
+}
+
+/** Local midnight of the Monday that starts the week of ms (a Date). */
+function mondayOf(ms) {
+  const d = new Date(ms);
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return d;
+}
+
+/**
+ * Naps a week, Monday to Sunday, from the later of the first nap's week and fromMs's week, to toMs's week:
+ * [{ start (ms, the Monday), count, tracked, open }]. days: sleepDays() of every record, so a week at the edge of a
+ * range is counted whole. tracked: something was recorded that week (a week with nothing is a gap, not 0 naps);
+ * open: the week isn't over yet.
+ */
+export function napWeeks(days, fromMs, toMs, now = Date.now()) {
+  const first = days.find((d) => d.naps);
+  if (!first || !Number.isFinite(toMs)) return [];
+  const weeks = [];
+  const byStart = new Map();
+  const end = mondayOf(toMs).getTime();
+  for (let d = mondayOf(Math.max(first.date, fromMs || 0)); d.getTime() <= end && weeks.length < 1100; d.setDate(d.getDate() + 7)) {
+    const next = new Date(d); next.setDate(next.getDate() + 7);
+    const w = { start: d.getTime(), count: 0, tracked: false, open: next.getTime() > now };
+    weeks.push(w);
+    byStart.set(w.start, w);
+  }
+  for (const d of days) {
+    const w = byStart.get(mondayOf(d.date).getTime());
+    if (!w) continue;
+    w.tracked = true;
+    w.count += d.naps;
+  }
+  return weeks;
+}
+
+/** Average naps a week over the weeks that are over and had anything recorded (the open week only if it's all). */
+export function napWeekAverage(weeks) {
+  const done = weeks.filter((w) => w.tracked && !w.open);
+  const use = done.length ? done : weeks.filter((w) => w.tracked);
+  return { avg: mean(use.map((w) => w.count)), n: use.length };
 }
 
 /** Minutes after 18:00 → a clock time like "22:40". */

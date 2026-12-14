@@ -610,6 +610,129 @@ export function sleepTrendChart(container, days, opts = {}) {
   ]);
 }
 
+/** A colour like '#338ced' as rgba at the given opacity (for a legend key). */
+const rgba = (hex, a) => `rgba(${parseInt(hex.slice(1, 3), 16)},${parseInt(hex.slice(3, 5), 16)},${parseInt(hex.slice(5, 7), 16)},${a})`;
+
+/**
+ * Clock times over the days (wake time, bedtime, nap starts): a dot each, a faint band that holds the middle 8 in 10,
+ * and the 14-day average as a white line. The clock runs up the side, later times higher.
+ * pts: [{ x (the day, ms), y (minutes after opts.base, a clock time in minutes after midnight), sec (a length, shown
+ * on tap) }]; opts: { aria, label (bold in the readout), word (before the time on tap), unit ('day' or 'nap'),
+ * color, base (minutes after midnight that y counts from), spread (timeSpread of the ys), legend }.
+ */
+export function clockChart(container, pts, opts = {}) {
+  container.replaceChildren();
+  container.classList.add('chart');
+  const unit = opts.unit || 'day';
+  if (pts.length < 2) { container.textContent = `This chart appears after two or more ${unit}s.`; return; }
+  const base = opts.base || 0, color = opts.color || COLORS.night, sp = opts.spread || {};
+  const clock = (m) => { const v = (((Math.round(m + base)) % 1440) + 1440) % 1440; return String(Math.floor(v / 60)).padStart(2, '0') + ':' + String(v % 60).padStart(2, '0'); };
+  const W = 360, H = 150, L = 42, R = 10, T = 10, B = 26;
+  let x0 = Infinity, x1 = -Infinity, lo = Infinity, hi = -Infinity;
+  for (const p of pts) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); lo = Math.min(lo, p.y); hi = Math.max(hi, p.y); }
+  if (hi - lo < 60) { const mid = (hi + lo) / 2; lo = mid - 30; hi = mid + 30; } // never zoom in past an hour
+  const step = [15, 30, 60, 120, 180, 240, 360].find((s) => Math.ceil(hi / s) - Math.floor(lo / s) <= 4) || 720;
+  const y0 = Math.floor(lo / step) * step, y1 = Math.max(Math.ceil(hi / step) * step, y0 + step);
+  const pw = W - L - R, ph = H - T - B;
+  const X = (ms) => L + (x1 === x0 ? pw / 2 : ((ms - x0) / (x1 - x0)) * pw);
+  const Y = (v) => T + ph - ((v - y0) / (y1 - y0)) * ph;
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': opts.aria || 'Clock times over the days' }, container);
+  if (Number.isFinite(sp.lo) && Number.isFinite(sp.hi)) {
+    el('rect', { x: L, y: Y(sp.hi), width: pw, height: Math.max(1, Y(sp.lo) - Y(sp.hi)), fill: color, 'fill-opacity': 0.16 }, svg);
+  }
+  for (let v = y0; v <= y1; v += step) {
+    el('line', { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: v === y0 ? COLORS.base : COLORS.grid }, svg);
+    text(svg, L - 5, Y(v) + 4, clock(v), { 'text-anchor': 'end' });
+  }
+  for (const p of pts) el('circle', { cx: X(p.x), cy: Y(p.y), r: 3.2, fill: color, stroke: COLORS.surface, 'stroke-width': 1 }, svg);
+  // the 14-day average, one point a day (the last of a day with two naps holds them both), so the line never steps up
+  const line = rolling(pts.map((p) => ({ x: p.x, y: p.y })), 14).filter((q, i, a) => i === a.length - 1 || a[i + 1].x !== q.x);
+  if (line.length >= 2) avgLine(svg, gapPath(line, X, Y), COLORS.text);
+  dateTicks(svg, X, x0, x1, Y(y0), H);
+  const most = Number.isFinite(sp.lo) ? `most ${unit}s ${clock(sp.lo)}–${clock(sp.hi)}` : null;
+  const ro = readout(container, [opts.label || '', most, Number.isFinite(sp.min) ? `earliest ${clock(sp.min)}, latest ${clock(sp.max)}` : null]);
+  const pick = picker(svg, T, ph);
+  const hit = el('rect', { x: L, y: T, width: pw, height: ph, fill: 'transparent' }, svg);
+  onPoint(hit, (e) => {
+    const box = svg.getBoundingClientRect();
+    const xs = ((e.clientX - box.left) / box.width) * W, ys = ((e.clientY - box.top) / box.height) * H;
+    // the nearest day, then the nearest dot on it (a day can have more than one nap)
+    let dx = Infinity;
+    for (const p of pts) dx = Math.min(dx, Math.abs(X(p.x) - xs));
+    let best = null;
+    for (const p of pts) if (Math.abs(X(p.x) - xs) <= dx + 0.5 && (!best || Math.abs(Y(p.y) - ys) < Math.abs(Y(best.y) - ys))) best = p;
+    let avg = null;
+    for (const q of line) if (q.x <= best.x) avg = q.y;
+    pick.at(X(best.x), Y(best.y), color);
+    ro.show(e, [dayFmt(best.x), `${opts.word || ''} ${clock(best.y)}`.trim(), Number.isFinite(best.sec) ? mins(best.sec) + ' long' : null,
+      avg !== null && line.length >= 2 ? `14-day average ${clock(avg)}` : null]);
+  }, () => { ro.hide(); pick.off(); });
+  if (opts.legend) {
+    legend(container, [
+      { label: `a ${unit}`, dot: true, color },
+      ...(most ? [{ label: `8 ${unit}s in 10`, zone: true, bg: rgba(color, 0.4) }] : []),
+      { label: '14-day average', line: true, color: COLORS.text },
+    ]);
+  }
+}
+
+/**
+ * A count a week as columns (naps a week). weeks: [{ start (the Monday, ms), count, tracked, open }]: a week with
+ * nothing recorded is left empty, not drawn as 0, and the week still under way is drawn faint.
+ * opts: { noun ('nap'), color, summary (readout lines before a tap), aria }.
+ */
+export function weekCountChart(container, weeks, opts = {}) {
+  container.replaceChildren();
+  container.classList.add('chart');
+  if (!weeks.some((w) => w.tracked)) { container.textContent = 'Nothing recorded yet.'; return; }
+  const noun = opts.noun || 'nap', color = opts.color || COLORS.nap;
+  const count = (n) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+  const W = 360, H = 130, L = 26, R = 8, T = 16, B = 24;
+  let top = 0;
+  for (const w of weeks) if (w.tracked) top = Math.max(top, w.count);
+  const step = top <= 4 ? 1 : top <= 8 ? 2 : 5;
+  const ymax = Math.max(2, Math.ceil(top / step) * step);
+  const pw = W - L - R, ph = H - T - B, slot = pw / weeks.length;
+  const bw = Math.max(1.5, Math.min(22, slot * 0.7));
+  const Y = (v) => T + ph - (v / ymax) * ph;
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': opts.aria || `${noun}s a week` }, container);
+  for (let v = step; v <= ymax; v += step) {
+    el('line', { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: COLORS.grid }, svg);
+    text(svg, L - 5, Y(v) + 4, String(v), { 'text-anchor': 'end' });
+  }
+  text(svg, L - 5, Y(0) + 4, '0', { 'text-anchor': 'end' });
+  const hl = el('rect', { y: T - 12, width: slot, height: ph + 12, rx: 4, fill: COLORS.text, 'fill-opacity': 0.06, visibility: 'hidden', 'pointer-events': 'none' }, svg);
+  const labelAll = weeks.length <= 16;
+  weeks.forEach((w, i) => {
+    const cx = L + (i + 0.5) * slot, x = cx - bw / 2;
+    if (!w.tracked) { if (slot >= 12) text(svg, cx, Y(0) - 3, '–', { 'text-anchor': 'middle', 'font-size': 11 }); return; }
+    if (w.count > 0) {
+      const hgt = (w.count / ymax) * ph, yTop = T + ph - hgt, rad = Math.min(4, bw / 2, hgt);
+      el('path', { d: `M${x},${T + ph}V${yTop + rad}Q${x},${yTop} ${x + rad},${yTop}H${x + bw - rad}Q${x + bw},${yTop} ${x + bw},${yTop + rad}V${T + ph}Z`, fill: color, 'fill-opacity': w.open ? 0.45 : 1 }, svg);
+    }
+    if (labelAll) text(svg, cx, Y(w.count) - 4, String(w.count), { 'text-anchor': 'middle', 'font-size': 11, fill: w.count === top ? COLORS.text : COLORS.text2 });
+  });
+  el('line', { x1: L, x2: W - R, y1: Y(0), y2: Y(0), stroke: COLORS.base }, svg);
+  // the first week, the last, and one between when there's room
+  const md = (ms) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const ticks = weeks.length >= 5 ? [0, Math.floor((weeks.length - 1) / 2), weeks.length - 1] : weeks.length > 1 ? [0, weeks.length - 1] : [0];
+  for (const i of ticks) {
+    const anchor = ticks.length === 1 ? 'middle' : i === 0 ? 'start' : i === weeks.length - 1 ? 'end' : 'middle';
+    const tx = anchor === 'start' ? L + i * slot : anchor === 'end' ? L + (i + 1) * slot : L + (i + 0.5) * slot;
+    text(svg, tx, H - 8, md(weeks[i].start), { 'text-anchor': anchor });
+  }
+  const ro = readout(container, opts.summary || ['Tap a week']);
+  weeks.forEach((w, i) => {
+    const hit = el('rect', { x: L + i * slot, y: T - 12, width: slot, height: ph + 12, fill: 'transparent' }, svg);
+    onPoint(hit, (e) => {
+      hl.setAttribute('x', L + i * slot); show(hl, true);
+      const sun = new Date(w.start); sun.setDate(sun.getDate() + 6);
+      ro.show(e, [`${md(w.start)} – ${md(sun.getTime())}`, w.tracked ? count(w.count) : 'nothing recorded', w.open ? 'week so far' : null]);
+    }, () => { ro.hide(); show(hl, false); });
+  });
+  if (weeks.some((w) => w.open && w.tracked && w.count)) legend(container, [{ label: 'this week so far', color: rgba(color, 0.45) }]);
+}
+
 /**
  * A sleep diary: one row per day (newest on top), 18:00 the evening before → 18:00, with each night and nap drawn
  * where it happened. Hand-entered times are drawn faint with an outline. Empty days before the first one with sleep

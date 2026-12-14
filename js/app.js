@@ -4,11 +4,12 @@ import { Detector } from './detector.js';
 import { Recorder, recoverUnfinishedNight } from './recorder.js';
 import { db } from './db.js';
 import { parseImport, upgradeNight, mergeImported, nightsToCsv, makeBackup, readBackup, sanitizeSettings, backupAge, mergeRestored, mergeRestoredSettings, MIN_MS, okStart } from './io.js';
-import { nightTimeline, soundChart, clipWave, trendChart, weekdayChart, sleepTrendChart, diaryChart, HOURS, ring, weekBars, spark, icon, classAt } from './charts.js';
+import { nightTimeline, soundChart, clipWave, trendChart, weekdayChart, sleepTrendChart, diaryChart, clockChart, weekCountChart, COLORS, HOURS, ring, weekBars, spark, icon, classAt } from './charts.js';
 import { rolling, byWeekday, tagComparison, headline, inRange, nightOf, WEEKDAYS } from './stats.js';
 import {
   isNap, isManual, isSnoreNight, bedTimes, inBedSec, timesEdited, dateKey, parseKey, dayKeyOf, sleepDays, diaryRows, mainNight,
   regularity, clockFrom6pm, byWeekdaySleep, weekendSplit, sleepSummary, manualId, manualRecord, checkTimes, tagSleep,
+  bedWakePoints, napPoints, napWeeks, napWeekAverage, timeSpread,
 } from './sleep.js';
 import { DEFAULTS, rescore, soundTrace } from './night.js';
 import { diagnose } from './diagnose.js';
@@ -17,7 +18,7 @@ import { nightProblems, needDb, barPos, driftStep, MIC_CHECK_SEC } from './dark.
 import { watchViewport } from './viewport.js';
 import { sleepBand, bandRanges, bandLegend, bandCounts, BANDS, BAND_NAMES, BAND_COLORS, GOAL_DEFAULT, goalOf, longFrom, hoursText, snoreStep, SNORE_RANGES } from './bands.js';
 
-export const VERSION = '0.1.26';
+export const VERSION = '0.1.27';
 // test mode (sample sounds instead of the mic) only on the developer's own machine, never on the live site
 const TEST = new URLSearchParams(location.search).has('test') && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -1228,7 +1229,12 @@ async function renderTrends(rangeArg) {
   const reg = regularity(sleepDays(all).filter((d) => rowKeys.has(d.key))); // the diary's days, for its own note
   const usual = regularity(sdays); // the chosen range, for the Usual hours tile
   const wkend = weekendSplit(sdays);
-  const sleepChartBox = h('div'), diary = h('div'), wkSleep = h('div');
+  const allDays = sleepDays(all);
+  const bw = bedWakePoints(sdays); // wake and bedtime, one each a day
+  const naps = napPoints(recs);
+  const weeks = napWeeks(allDays, days ? Date.now() - days * 86400000 : 0, lastDay);
+  const napAvg = napWeekAverage(weeks);
+  const sleepChartBox = h('div'), diary = h('div'), wkSleep = h('div'), wakeBox = h('div'), bedBox = h('div'), napStartBox = h('div'), napWeekBox = h('div');
   const counts = bandCounts(sdays, goal());
   const split = h('div', { class: 'split', role: 'img', 'aria-label': 'Days by band: ' + BANDS.filter((b) => counts[b]).map((b) => `${BAND_NAMES[b]} ${counts[b]}`).join(', ') });
   const splitKey = h('div', { class: 'legend' });
@@ -1242,7 +1248,7 @@ async function renderTrends(rangeArg) {
   const card = (head, side, ...kids) => h('div', { class: 'card span2' }, h('div', { class: 'card-h' }, h('b', { text: head }), side ? h('span', { text: side }) : null), ...kids);
   const stat = (head, v, sub, extra, small) => h('div', { class: 'card stat' }, h('div', { class: 'card-h' }, h('b', { text: head })),
     h('b', { class: small ? 'v sm' : 'v', text: v }), sub ? h('span', { class: 's', text: sub }) : null, extra || null);
-  const byKey = new Map(sleepDays(all).map((d) => [d.key, d]));
+  const byKey = new Map(allDays.map((d) => [d.key, d]));
   const bandOf = (k) => { const d = byKey.get(k); return d ? sleepBand(d.totalSec, goal()) : null; };
 
   // snoring: recorded and imported nights only (not naps, not hand entries)
@@ -1270,7 +1276,7 @@ async function renderTrends(rangeArg) {
       h('td', { class: 'num' }, sn ? both(pct(sn.avgWith), `without ${pct(sn.avgWithout)}` + (sn.nWith !== n ? ` · ${sn.nWith} night${sn.nWith === 1 ? '' : 's'}` : '')) : both('–', 'not recorded')),
     );
   };
-  const spread = Number.isFinite(usual.wakeSd) ? `wake time varies ±${Math.round(usual.wakeSd)} min` : '';
+  const upMost = usual.wake.lo !== null ? `most days up ${clockFrom6pm(usual.wake.lo)}–${clockFrom6pm(usual.wake.hi)}` : '';
   const rangeName = { '30': 'last 30 days', '90': 'last 90 days', '365': 'last year', all: 'all time' }[key];
   setView(
     title(`${rangeName} · to ${shortDay(lastDay)}`),
@@ -1280,13 +1286,17 @@ async function renderTrends(rangeArg) {
       stat('Average sleep a day', hrs(sum.avgHours), `${sum.days} ${sum.days === 1 ? 'day' : 'days'} with sleep`, spark(sdays.slice(-60).map((d) => d.totalSec / 3600), 'sleep')),
       stat('On target', `${counts.ok || 0} of ${counts.n}`,
         BANDS.filter((b) => b !== 'ok' && counts[b]).map((b) => `${counts[b]} ${BAND_NAMES[b].toLowerCase()}`).join(' · ') || 'every day', split),
-      stat('Usual hours', usual.n ? `${clockFrom6pm(usual.bedMin)} → ${clockFrom6pm(usual.wakeMin)}` : '–', usual.n ? spread || 'in bed → up' : 'no nights', null, true),
+      stat('Usual hours', usual.n ? `${clockFrom6pm(usual.bedMin)} → ${clockFrom6pm(usual.wakeMin)}` : '–', usual.n ? upMost || 'in bed → up' : 'no nights', null, true),
       stat('Naps', sum.napDays ? hrs(sum.avgNapMin / 60) : '–', sum.napDays ? `average, on ${sum.napDays} day${sum.napDays === 1 ? '' : 's'} with naps` : 'none in this range'),
       card(`Days against your ${hoursText(goal())} goal`, `${counts.n} days`, splitKey),
       card('Sleep per day', null, sleepChartBox,
         h('p', { class: 'hint', text: 'A day = the night that ended that morning + that day’s naps. It’s time in bed, so it includes falling asleep and any time awake; days with nothing recorded are left out, not counted as zero.' })),
       card('Sleep diary', `${diaryDays} days · total at right`, diary,
-        reg.n ? h('p', { class: 'hint', text: `Over these ${reg.n} night${reg.n === 1 ? '' : 's'}: usually in bed ${clockFrom6pm(reg.bedMin)}, up ${clockFrom6pm(reg.wakeMin)}` + (Number.isFinite(reg.wakeSd) ? `; wake time varies by about ±${Math.round(reg.wakeSd)} min (standard deviation: about 2 days in 3 fall within it).` : '.') }) : null),
+        reg.n ? h('p', { class: 'hint', text: `Over these ${reg.n} night${reg.n === 1 ? '' : 's'}: usually in bed ${clockFrom6pm(reg.bedMin)}, up ${clockFrom6pm(reg.wakeMin)}` + (reg.wake.lo !== null ? `; 8 days in 10 you were up between ${clockFrom6pm(reg.wake.lo)} and ${clockFrom6pm(reg.wake.hi)}.` : '.') }) : null),
+      card('Bed and wake times', `${bw.wake.length} night${bw.wake.length === 1 ? '' : 's'}`, wakeBox, bedBox,
+        h('p', { class: 'hint', text: 'Each day’s longest night: when you got up, and when you got in bed. Most days = 8 in 10: the earliest and latest tenth are left out, so one odd night doesn’t move it. It’s time in bed, not time asleep.' })),
+      naps.length ? card('Nap times', `${naps.length} nap${naps.length === 1 ? '' : 's'}`, napStartBox, napWeekBox,
+        h('p', { class: 'hint', text: 'When each nap started, then naps a week (Monday to Sunday). A week with nothing recorded is left empty, not counted as no naps.' })) : null,
       card('Sleep by weekday', null, wkSleep,
         wkend.weekend.n && wkend.weekdays.n ? h('p', { class: 'hint', text: `Weekends (Sat and Sun, after Friday and Saturday nights): ${hrs(wkend.weekend.avg)} a day over ${wkend.weekend.n} days. Mon–Fri: ${hrs(wkend.weekdays.avg)} over ${wkend.weekdays.n} days.` }) : null),
     ),
@@ -1312,6 +1322,12 @@ async function renderTrends(rangeArg) {
   requestAnimationFrame(() => {
     sleepTrendChart(sleepChartBox, sdays, { goal: goal() });
     diaryChart(diary, rows, { bandOf, goal: goal(), totalOf: (k) => byKey.get(k)?.totalSec || 0 });
+    clockChart(wakeBox, bw.wake, { label: 'Up', word: 'up', base: 18 * 60, spread: usual.wake, aria: 'Wake time each day' });
+    clockChart(bedBox, bw.bed, { label: 'In bed', word: 'in bed', base: 18 * 60, spread: usual.bed, aria: 'Bedtime each night', legend: true });
+    if (naps.length) {
+      clockChart(napStartBox, naps, { label: 'Started', word: 'started', unit: 'nap', color: COLORS.nap, spread: timeSpread(naps.map((p) => p.y)), aria: 'When each nap started' });
+      weekCountChart(napWeekBox, weeks, { summary: Number.isFinite(napAvg.avg) ? [`${napAvg.avg.toFixed(1)} naps a week`, `average over ${napAvg.n} week${napAvg.n === 1 ? '' : 's'}`] : ['Naps a week'], aria: 'Naps a week' });
+    }
     weekdayChart(wkSleep, byWeekdaySleep(sdays), {
       ...HOURS, goal: goal(), colorOf: (avg) => BAND_COLORS[sleepBand(avg * 3600, goal())],
     });
