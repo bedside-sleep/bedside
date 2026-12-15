@@ -4,7 +4,7 @@ Sleep and snore tracking that stays on your phone. A small web app: add it to yo
 
 **Open it:** <https://bedside-sleep.github.io/bedside/>
 
-**Privacy is the point.** No account, no server, no analytics, no ads. Everything is stored on the device (IndexedDB). The page's Content Security Policy only lets it load and fetch from its own site, so the app has no way to send recordings or results to anyone else. (A policy set in the page can't block everything a browser can do, such as following a link, but nothing in bedside sends data, and outside scripts can't be loaded into it.)
+**Privacy is the point.** No account, no server, no analytics, no ads. Everything is stored on the device (IndexedDB). The app's own files do come from GitHub Pages, which sees the IP address of anyone who loads them or checks for an update, as any web host does. The page's Content Security Policy only lets it load and fetch from its own site, so the app has no way to send recordings or results to anyone else. (A policy set in the page can't block everything a browser can do, such as following a link, but nothing in bedside sends data, and outside scripts can't be loaded into it.)
 
 ## How snoring is found
 
